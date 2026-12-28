@@ -15,13 +15,15 @@ Failure behaviour:
     transport-layer concern, not a domain-layer exception.
 
 user_id validation:
-    Phase 1: non-empty string check only.
+    Phase 1: registration syntax only.
     Phase 2: JWT signature verification replaces this middleware.
     The validation rule is a single function (_is_valid_user_id) so
     Phase 2 can replace it without changing the middleware structure.
 """
 
 from __future__ import annotations
+
+import re
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -48,12 +50,12 @@ _UNAUTHENTICATED_PATHS: frozenset[str] = frozenset({
 
 def _is_valid_user_id(user_id: str) -> bool:
     """
-    Phase 1 user_id validation: non-empty string only.
+    Phase 1 user_id validation: registration syntax only.
 
     Phase 2 replacement: verify JWT signature, check expiry, decode claims.
     This function is the single replacement point.
     """
-    return bool(user_id and user_id.strip())
+    return re.fullmatch(r"[A-Za-z0-9_-]{1,64}", user_id.strip()) is not None
 
 
 class TenantContextMiddleware(BaseHTTPMiddleware):
@@ -74,9 +76,9 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
 
         raw_header = request.headers.get(USER_ID_HEADER, "")
 
-        if not _is_valid_user_id(raw_header):
+        if len(request.headers.getlist(USER_ID_HEADER)) != 1 or not _is_valid_user_id(raw_header):
             logger.warning(
-                "missing or blank X-User-Id header",
+                "missing or invalid X-User-Id header",
                 extra={
                     "event": "AUTH_MISSING_HEADER",
                     "path": request.url.path,
@@ -89,7 +91,7 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
                     "error_code": "UNAUTHORIZED",
                     "message": (
                         "X-User-Id header is required. "
-                        "Provide a non-empty user identifier."
+                        "Provide one ID of 1-64 ASCII letters, digits, underscores or hyphens."
                     ),
                 },
             )

@@ -71,7 +71,7 @@ class CachedQueryService:
             user_id:    Tenant identifier.
             query_text: The user's natural language query.
             top_k:      Optional top-k override passed to RoutedQueryService
-                        on a cache miss. Ignored on cache hit.
+                        without using the default search cache.
 
         Returns:
             QueryResult: cache_hit=True if served from cache,
@@ -82,7 +82,7 @@ class CachedQueryService:
         # ------------------------------------------------------------------
         # Step 1: Cache lookup
         # ------------------------------------------------------------------
-        cached = self._cache.get(user_id, query_text)
+        cached = self._cache.get(user_id, query_text) if top_k is None else None
         tracker.checkpoint("cache_lookup")
 
         if cached is not None:
@@ -111,7 +111,8 @@ class CachedQueryService:
         # ------------------------------------------------------------------
         # Step 3: Write to cache
         # ------------------------------------------------------------------
-        self._cache.set_result(user_id, query_text, result)
+        if top_k is None:
+            self._cache.set_result(user_id, query_text, result)
         tracker.checkpoint("cache_write")
 
         logger.info(

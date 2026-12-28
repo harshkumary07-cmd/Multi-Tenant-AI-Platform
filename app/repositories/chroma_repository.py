@@ -177,7 +177,11 @@ class ChromaRepository:
         for chunk_id, text, metadata, distance in zip(
             ids, documents, metadatas, distances, strict=False
         ):
-            if metadata is None:
+            if (
+                not metadata
+                or metadata.get(USER_ID_FIELD) != user_id
+                or not metadata.get(DOC_ID_FIELD)
+            ):
                 continue
             score = float(1.0 - distance)
             chunk_results.append(
@@ -283,7 +287,7 @@ class ChromaRepository:
             doc_ids = {
                 str(m.get(DOC_ID_FIELD, ""))
                 for m in metadatas
-                if m and m.get(DOC_ID_FIELD)
+                if m and m.get(USER_ID_FIELD) == user_id and m.get(DOC_ID_FIELD)
             }
             count = len(doc_ids)
 

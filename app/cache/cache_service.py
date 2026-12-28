@@ -207,6 +207,9 @@ class CacheService:
                 return None
 
             result = _deserialise_result(data)
+            if result.user_id != user_id:
+                logger.warning("cache tenant mismatch")
+                return None
             logger.info(
                 "cache hit",
                 extra={"event": "CACHE_HIT", "user_id": user_id, "key": key},
@@ -242,6 +245,9 @@ class CacheService:
             result:     The QueryResult to cache.
         """
         key = build_query_cache_key(user_id, query_text)
+        if result.user_id != user_id:
+            logger.warning("refusing cache write for different tenant")
+            return
         ttl = self._empty_ttl if result.is_no_result else self._ttl
 
         try:

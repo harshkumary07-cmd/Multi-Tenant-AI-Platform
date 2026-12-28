@@ -39,7 +39,7 @@ def make_query_result(
     route: str = "RETRIEVE",
     no_result_reason: str | None = None,
     cache_hit: bool = False,
-    user_id: str = "u_test",
+    user_id: str = "u1",
 ) -> QueryResult:
     return QueryResult(
         query="What was the revenue?",
@@ -67,7 +67,7 @@ def make_query_result(
 def make_no_result() -> QueryResult:
     return QueryResult(
         query="What was the revenue?",
-        user_id="u_test",
+        user_id="u1",
         answer=None,
         sources=[],
         route="RETRIEVE",

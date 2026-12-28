@@ -7,7 +7,7 @@ Validated at the API boundary before QueryService receives the query.
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class QueryRequest(BaseModel):
@@ -29,6 +29,14 @@ class QueryRequest(BaseModel):
     query: Annotated[str, Field(min_length=1, max_length=2000)] = Field(
         description="Natural language query. 1-2000 characters.",
     )
+
+    @field_validator("query")
+    @classmethod
+    def reject_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Query must contain non-whitespace characters")
+        return value
+
     top_k: Annotated[int, Field(ge=1, le=20)] | None = Field(
         default=None,
         description=(
