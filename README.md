@@ -109,7 +109,7 @@ Redis pool, embedding model) are singletons initialised once at startup.
 
 | Feature | Status | Notes |
 |---------|--------|-------|
-| Multi-tenant user isolation | ✅ Implemented | Six enforced layers |
+| Multi-tenant user isolation | Partial | Tenant scoping only, identity unverified |
 | PDF document ingestion | ✅ Implemented | pdfplumber parser |
 | CSV document ingestion | ✅ Implemented | pandas parser |
 | Text chunking with overlap | ✅ Implemented | LangChain RecursiveCharacterTextSplitter |
@@ -117,7 +117,7 @@ Redis pool, embedding model) are singletons initialised once at startup.
 | ChromaDB vector storage | ✅ Implemented | Cosine distance, persistent |
 | Semantic similarity search | ✅ Implemented | Tenant-scoped per query |
 | Context assembly + budget | ✅ Implemented | 2000-token budget, threshold filtering |
-| AI Router Agent | ✅ Implemented | 5 deterministic rules, <20ms overhead |
+| AI Router Agent | ✅ Implemented | 5 deterministic rules |
 | RAG query pipeline | ✅ Implemented | embed → retrieve → assemble → prompt → LLM |
 | OpenAI LLM integration | ✅ Implemented | gpt-4o and compatible models |
 | Ollama local LLM support | ✅ Implemented | Any model pulled via `ollama pull` |
@@ -262,7 +262,7 @@ flowchart TD
     D -->|PDF| E[pdfplumber<br/>extract text per page]
     D -->|CSV| F[pandas<br/>row → text conversion]
 
-    E --> G[RecursiveCharacterTextSplitter<br/>512 tokens, 50 overlap]
+    E --> G[RecursiveCharacterTextSplitter<br/>512 characters, 50 overlap]
     F --> G
 
     G -->|empty result| ERR3[400 EmptyDocumentError]
@@ -279,7 +279,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A([POST /query<br/>query text + optional top_k]) --> B[CachedQueryService<br/>check Redis cache]
+    A([POST /query<br/>query text + optional top_k]) --> B[CachedQueryService<br/>check Redis only without top_k]
 
     B -->|cache HIT| Z([200 QueryResult<br/>cache_hit: true])
     B -->|cache MISS| C[RoutedQueryService<br/>RouterAgent.decide]
@@ -301,7 +301,7 @@ flowchart TD
     K --> LLM[LLMProvider.generate<br/>OpenAI / Ollama / Local]
 
     LLM --> L[QueryResult<br/>answer, sources, tokens, latency]
-    L --> M[Write to Redis cache<br/>TTL: 30 min]
+    L --> M[Write to Redis only without top_k<br/>TTL: 30 min]
     M --> Z2([200 QueryResult<br/>cache_hit: false])
 ```
 
@@ -319,7 +319,7 @@ sequenceDiagram
     participant EMB as EmbeddingModel
     participant LLM as LLM Provider
 
-    C->>MW: POST /query {query, top_k}<br/>X-User-Id: alice
+    C->>MW: POST /query {query}<br/>X-User-Id: alice
     MW->>MW: TenantContextMiddleware<br/>validate header, set request.state.user_id
     MW->>MW: RequestLoggerMiddleware<br/>assign request_id, start timer
     MW->>API: dispatch
@@ -359,12 +359,13 @@ sequenceDiagram
 
 ## 7. Multi-Tenant Design
 
-The platform enforces user isolation through six independent layers. Bypassing
-one layer cannot compromise data — every layer independently enforces the boundary.
+**Security warning.** Anyone who can reach this API can claim another valid tenant ID.
+Registration is stateless. These filters rely on a trusted caller. Keep the stack private.
+See the [retrieval benchmark and risk register](docs/architecture/overview.md#milestone-01).
 
 | Layer | Mechanism | Where Enforced |
 |-------|-----------|---------------|
-| **1. Header validation** | Every request must include `X-User-Id`; missing or empty header → 401 | `TenantContextMiddleware` |
+| **1. Header validation** | Protected requests require one `X-User-Id` matching registration syntax. Invalid header → 401 | `TenantContextMiddleware` |
 | **2. Dependency injection** | `user_id` extracted from `request.state` via `Depends(get_current_user_id)` | `dependencies.py` |
 | **3. Vector store filtering** | Every ChromaDB query includes `where={"user_id": {"$eq": user_id}}` | `ChromaRepository.search_chunks()` |
 | **4. Write-time metadata** | Every stored chunk carries `user_id` in its metadata | `ChromaRepository.add_chunks()` |
@@ -381,8 +382,8 @@ raises `TypeError` at the call site if it is omitted.
 ## 8. AI Agent Routing Logic
 
 The `RouterAgent` implements a deterministic five-rule decision tree. No LLM call
-is made during routing — the entire decision takes under 20ms (one ChromaDB count
-query + string matching).
+is made during routing. Latency includes fetching tenant metadata to count
+documents and matching query text. Routing was not timed separately.
 
 ```mermaid
 flowchart TD
@@ -678,8 +679,8 @@ and `OLLAMA_BASE_URL` with Docker service names automatically.
 | `REDIS_EMPTY_RESULT_TTL_SECONDS` | `300` | No | Cache TTL for no-result responses (5 min) |
 | `EMBEDDING_MODEL_NAME` | `all-MiniLM-L6-v2` | No | sentence-transformers model. ⚠️ Changing after ingestion requires re-embedding. |
 | `EMBEDDING_BATCH_SIZE` | `100` | No | Chunks per `model.encode()` call |
-| `CHUNK_SIZE_TOKENS` | `512` | No | Max tokens per chunk |
-| `CHUNK_OVERLAP_TOKENS` | `50` | No | Token overlap between adjacent chunks |
+| `CHUNK_SIZE_TOKENS` | `512` | No | Max characters per chunk |
+| `CHUNK_OVERLAP_TOKENS` | `50` | No | Character overlap between adjacent chunks |
 | `RETRIEVAL_TOP_K` | `5` | No | Candidate chunks to retrieve per query (range: 1–20) |
 | `RETRIEVAL_CONFIDENCE_THRESHOLD` | `0.25` | No | Minimum cosine similarity to include a chunk (0.0–1.0) |
 | `MAX_UPLOAD_SIZE_MB` | `50` | No | Maximum file size enforced before reading bytes |
@@ -712,7 +713,8 @@ curl http://localhost:8000/health
 
 ### `POST /user`
 
-Register a user identity. Must be called before uploading documents or querying.
+Validate a proposed identifier. This optional, stateless endpoint does not
+authenticate the caller, reserve an ID or issue a credential.
 
 ```bash
 curl -X POST http://localhost:8000/user \
@@ -734,11 +736,11 @@ curl -X POST http://localhost:8000/user \
 {
   "user_id": "alice",
   "created_at": "2024-06-01T12:00:00Z",
-  "message": "User 'alice' registered successfully."
+  "message": "User 'alice' registered successfully. Use X-User-Id: alice header on all subsequent requests."
 }
 ```
 
-**Error responses:** `409` if user already exists.
+Invalid identifiers return `422`. Reusing a valid identifier returns `201`.
 
 ---
 
@@ -877,7 +879,7 @@ curl -X POST http://localhost:8000/query \
 
 ### `GET /logs`
 
-Retrieve operational metrics for the authenticated user.
+Return placeholder counters for the supplied tenant ID.
 
 ```bash
 curl http://localhost:8000/logs \
@@ -1004,25 +1006,30 @@ from training knowledge with no ChromaDB lookup. `route: "DIRECT"` in response.
 
 ### Use Case 5: Cache Hit Behaviour
 
-Repeated identical queries within the TTL window are served from Redis.
+With Redis available and no explicit `top_k`, a repeated query can hit the cache.
+The response retains the original `latency_ms`. Measure elapsed time at the client.
 
 ```bash
-# First query — cache miss, ~1.5s
+# First query with an empty cache
 curl -X POST http://localhost:8000/query \
      -H "X-User-Id: alice" \
      -d '{"query": "Summarise the uploaded report"}'
-# Response: {"cache_hit": false, "latency_ms": 1420}
+# Expected cache_hit is false
 
-# Second identical query — cache hit, ~5ms
+# Repeat before expiry or invalidation
 curl -X POST http://localhost:8000/query \
      -H "X-User-Id: alice" \
      -d '{"query": "Summarise the uploaded report"}'
-# Response: {"cache_hit": true, "latency_ms": 8}
+# Expected cache_hit is true
 ```
 
 ---
 
 ## 16. Testing and Validation
+
+See [Milestone 01](docs/architecture/overview.md#milestone-01) for offline MiniLM evaluation,
+reproduction commands and measured results. Explicit `top_k` bypasses both cache reads
+and writes. Blank questions return 422.
 
 ### Test Structure
 
@@ -1031,7 +1038,7 @@ The test suite is organised into three independent layers:
 ```
 tests/
 ├── unit/          # No external services — pure Python, mocked dependencies
-├── integration/   # Requires live ChromaDB (can use Docker service)
+├── integration/   # In-process ChromaDB with deterministic vectors
 ├── api/           # FastAPI TestClient tests with mocked service layer
 └── conftest.py    # Shared fixtures
 ```
@@ -1045,7 +1052,7 @@ python -m pytest -v
 # Unit tests only (no infrastructure required)
 python -m pytest tests/unit/ -v
 
-# Integration and API tests (requires running ChromaDB + Redis)
+# Integration and API tests (ephemeral ChromaDB and mocked API dependencies)
 python -m pytest tests/integration/ tests/api/ -v
 
 # With coverage report
@@ -1072,8 +1079,8 @@ python -m pytest --cov=app --cov-report=term-missing
 
 The following have been verified through testing:
 
-- **Tenant isolation:** User A's chunks are never returned in User B's queries —
-  the `where` filter is enforced at the repository level and tested in isolation.
+- **Tenant filtering:** Repository tests check filtering for distinct supplied IDs.
+  Callers can still choose another user's ID.
 - **No hallucination guard:** The LLM is not called when no chunks meet the
   confidence threshold. `answer` is `null`, not a hallucinated response.
 - **Cache invalidation:** Uploading a new document clears that user's cache
@@ -1131,18 +1138,18 @@ The following table maps each assignment requirement to the implementation:
 
 | Assignment Requirement | Implementation | Status |
 |----------------------|----------------|--------|
-| **Multi-user system with data isolation** | Six-layer isolation: header validation, DI injection, ChromaDB `where` filter, write-time metadata, cache key namespacing, scoped invalidation | ✅ Complete |
+| **Multi-user system with data isolation** | Scoping only (identity unverified) via header validation, DI injection, ChromaDB `where` filter, write-time metadata, cache key namespacing, scoped invalidation | Partial |
 | **Document upload (PDF)** | pdfplumber-based parser, page-by-page extraction | ✅ Complete |
 | **Document upload (CSV)** | pandas-based parser, rows converted to text | ✅ Complete |
-| **Chunking** | LangChain RecursiveCharacterTextSplitter, 512 tokens, 50 overlap | ✅ Complete |
+| **Chunking** | LangChain RecursiveCharacterTextSplitter, 512 characters, 50 overlap | ✅ Complete |
 | **Embeddings** | sentence-transformers all-MiniLM-L6-v2, 384-dimensional, CPU-capable | ✅ Complete |
 | **Vector storage** | ChromaDB 0.5.3, cosine distance, persistent named volume | ✅ Complete |
 | **Smart query engine — retrieval** | embed → search → filter → assemble → LLM | ✅ Complete |
 | **Smart query engine — LLM response** | Configurable provider, anti-hallucination system prompt | ✅ Complete |
-| **AI Agent (DIRECT vs RETRIEVE)** | RouterAgent with 5 deterministic rules, <20ms overhead | ✅ Complete |
+| **AI Agent (DIRECT vs RETRIEVE)** | RouterAgent with 5 deterministic rules | ✅ Complete |
 | **POST /upload-doc** | Multipart form, sync pipeline, structured response | ✅ Complete |
 | **POST /query** | Full RAG + routing + caching, structured response | ✅ Complete |
-| **POST /user** | User registration with conflict detection | ✅ Complete |
+| **POST /user** | Stateless ID validation without conflict detection | Partial |
 | **GET /logs** | Endpoint scaffolded, schema defined | ⚠️ Stub (no persistence) |
 | **Caching (Redis)** | Per-user TTL cache, automatic invalidation on upload | ✅ Complete |
 | **Performance optimisation** | Cache-first query path, singleton model, batch embeddings, routing to skip retrieval | ✅ Complete |
@@ -1162,8 +1169,8 @@ These limitations are present in the current implementation and should be
 understood before using the platform in a real production context:
 
 1. **Synchronous document upload.** The ingestion pipeline (parse → chunk → embed
-   → store) runs synchronously within the HTTP request. Large files near the
-   50MB limit can take 60–90 seconds. There is no background task queue.
+   → store) runs synchronously within the HTTP request. Latency near the 50MB
+   limit has not been measured here. There is no background task queue.
 
 2. **GET /logs returns placeholder zeros.** The endpoint and schema are implemented,
    but no metrics are persisted between requests. It always returns zeros.

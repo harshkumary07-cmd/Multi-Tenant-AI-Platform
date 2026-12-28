@@ -81,6 +81,9 @@ jobs:
           pip install -r requirements.txt --quiet
           pip install -r requirements-dev.txt --quiet
 
+      - name: Check installed dependencies
+        run: python -m pip check
+
       - name: Run unit tests
         run: python -m pytest tests/unit/ -v --tb=short
         env:
