@@ -22,8 +22,8 @@ Health endpoint exclusion:
 Middleware registration order (from main.py):
     The LAST registered middleware executes FIRST on incoming requests.
     RequestLoggerMiddleware is registered so it runs after
-    TenantContextMiddleware (M9) fires. In M3, user_id is always
-    "anonymous" -- full user_id logging requires M9.
+    TenantContextMiddleware. Protected routes bind the account ID.
+    Public routes use the anonymous sentinel.
 """
 
 import uuid
@@ -64,7 +64,10 @@ class RequestLoggerMiddleware(BaseHTTPMiddleware):
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         request.state.request_id = request_id
 
-        token = bind_request_context(request_id=request_id, user_id="anonymous")
+        token = bind_request_context(
+            request_id=request_id,
+            user_id=request.state.auth.user_id if hasattr(request.state, "auth") else "anonymous",
+        )
         start = start_timer()
         status_code = 500
 

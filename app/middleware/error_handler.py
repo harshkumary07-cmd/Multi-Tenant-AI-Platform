@@ -119,7 +119,8 @@ class ErrorHandlerMiddleware(BaseHTTPMiddleware):
         except PlatformError as exc:
             status_code = _STATUS_MAP.get(type(exc), _DEFAULT_STATUS)
             error_code = _exception_to_error_code(exc)
-            message = str(exc.message) if hasattr(exc, "message") else str(exc)
+            # Upstream exceptions can include document snippets or provider credentials.
+            message = "Request failed. Check the input or contact the operator."
 
             logger.error(
                 "platform error mapped to http response",

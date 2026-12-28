@@ -2,7 +2,9 @@
 
 import logging
 import os
+import secrets
 from fnmatch import fnmatchcase
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
@@ -27,7 +29,8 @@ class MemoryCache:
             del self.values[key]
 
 
-def main():
+def main(directory):
+    os.environ["AUTH_DATABASE_PATH"] = os.path.join(directory, "auth.sqlite3")
     os.environ.update(
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",
@@ -56,15 +59,21 @@ def main():
     db = chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False))
     cache = MemoryCache()
     with (
-        patch("main.initialise_chroma", return_value=get_or_create_collection(db, "smoke")),
+        patch("main.initialise_chroma", return_value=get_or_create_collection(db, "auth_v2_smoke")),
         patch.object(dependencies, "get_chroma_client", return_value=db),
         patch("main.initialise_redis", return_value=cache),
         patch.object(dependencies, "get_redis_client", return_value=cache),
         TestClient(app) as client,
     ):
         client.get("/health").raise_for_status()
+        identities = {}
         for tenant, channel in [("ridge", "seven"), ("island", "three")]:
-            headers = {"X-User-Id": tenant}
+            password = secrets.token_urlsafe(24)
+            app.state.auth.provision(tenant, password)
+            login = client.post("/auth/login", json={"user_id": tenant, "password": password})
+            login.raise_for_status()
+            headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+            identities[tenant] = headers
             start = perf_counter()
             response = client.post(
                 "/upload-doc",
@@ -86,7 +95,7 @@ def main():
                 for hit in samples:
                     start = perf_counter()
                     response = client.post(
-                        "/query", headers={"X-User-Id": tenant}, json={"query": query}
+                        "/query", headers=identities[tenant], json={"query": query}
                     )
                     samples[hit].append(1000 * (perf_counter() - start))
                     response.raise_for_status()
@@ -112,4 +121,5 @@ def main():
 
 if __name__ == "__main__":
     logging.disable(logging.INFO)
-    main()
+    with TemporaryDirectory() as directory:
+        main(directory)

@@ -7,7 +7,7 @@ Validated at the API boundary before QueryService receives the query.
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class QueryRequest(BaseModel):
@@ -15,7 +15,7 @@ class QueryRequest(BaseModel):
     Request body for POST /query.
 
     The user_id is NOT part of this schema. It is always read from
-    request.state.user_id (set by TenantContextMiddleware in Module 9),
+    request.state.auth.tenant_id (set by TenantContextMiddleware),
     never from the request body. Including user_id in the body would
     allow a client to attempt to query another user's documents.
 
@@ -29,6 +29,13 @@ class QueryRequest(BaseModel):
     query: Annotated[str, Field(min_length=1, max_length=2000)] = Field(
         description="Natural language query. 1-2000 characters.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_scope(cls, data: object) -> object:
+        if isinstance(data, dict) and ("tenant_id" in data or "role" in data):
+            raise ValueError("Scope cannot be supplied by the client")
+        return data
 
     @field_validator("query")
     @classmethod

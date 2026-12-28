@@ -24,8 +24,10 @@ Why main.py is at project root (not app/main.py):
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes import health, logs, query, upload, user
 from app.cache.redis_client import close_redis_client, initialise_redis
@@ -33,7 +35,8 @@ from app.config.settings import get_settings, get_settings_summary, validate_sta
 from app.logging.logger import configure_logging, get_logger
 from app.middleware.error_handler import ErrorHandlerMiddleware
 from app.middleware.request_logger import RequestLoggerMiddleware
-from app.middleware.tenant_context import TenantContextMiddleware
+from app.middleware.tenant_context import TenantContextMiddleware, auth_failure
+from app.services.auth_service import AuthService
 from app.services.embedding_service import initialise_embedding_model
 from app.vectorstore.client import close_chroma_client, initialise_chroma
 
@@ -80,6 +83,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     validate_startup_config(settings)
 
     # M3 -- Emit structured startup log with masked settings summary.
+    auth = AuthService(settings)
+    auth.repo.initialize(create=settings.APP_ENV == "development")
+    app.state.auth = auth
     summary = get_settings_summary(settings)
     _logger.info(
         "platform starting",
@@ -95,12 +101,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # M4 -- Initialise ChromaDB: connect, verify collection, validate distance metric.
     # Raises VectorStoreError if ChromaDB is unreachable or misconfigured.
     # The process exits here before serving requests if the vector store is unavailable.
-    chroma_collection = initialise_chroma(settings)
+    chroma_collection = initialise_chroma(
+        settings.model_copy(update={"CHROMA_COLLECTION_NAME": settings.protected_collection})
+    )
     _logger.info(
         "chromadb ready",
         extra={
             "event": "CHROMA_READY",
-            "collection": settings.CHROMA_COLLECTION_NAME,
+            "collection": settings.protected_collection,
             "collection_count": chroma_collection.count(),
         },
     )
@@ -152,17 +160,7 @@ def create_app() -> FastAPI:
         - Middleware stack configured
         - OpenAPI metadata set
 
-    Middleware registration order (FastAPI/Starlette executes in LIFO):
-        The LAST middleware registered executes FIRST on incoming requests.
-
-        Registration order  ->  Execution order on request:
-          1. CORSMiddleware          (registered 1st) -> executes last
-          2. ErrorHandlerMiddleware  (M9, registered 2nd) -> executes 3rd
-          3. RequestLoggerMiddleware (M3, registered 3rd) -> executes 2nd
-          4. TenantContextMiddleware (M9, registered last) -> executes FIRST
-
-        This ensures TenantContextMiddleware stamps user_id into
-        request.state before any route handler or logger fires.
+    CORS handles preflight first. Authentication precedes routing and body parsing.
     """
     application = FastAPI(
         title="Multi-Tenant AI Platform",
@@ -171,8 +169,9 @@ def create_app() -> FastAPI:
             "upload, semantic search, and AI-powered query answering."
         ),
         version="0.1.0",
-        docs_url="/docs" if settings.APP_ENV != "production" else None,
-        redoc_url="/redoc" if settings.APP_ENV != "production" else None,
+        docs_url="/docs" if settings.APP_ENV == "development" else None,
+        redoc_url="/redoc" if settings.APP_ENV == "development" else None,
+        openapi_url="/openapi.json" if settings.APP_ENV == "development" else None,
         lifespan=lifespan,
     )
 
@@ -180,26 +179,30 @@ def create_app() -> FastAPI:
     # Middleware registration
     # Add in reverse execution order (last registered = first to execute).
     # ------------------------------------------------------------------
+    @application.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Pydantic includes rejected input (possibly credentials) in its default response.
+        if request.scope["path"] in {"/user", "/auth/login"}:
+            return auth_failure(401 if request.scope["path"] == "/auth/login" else 422)
+        # Preserve the FastAPI validation envelope without echoing rejected bodies.
+        return JSONResponse(status_code=422, content={"detail": [
+            {"loc": error["loc"], "type": error["type"], "msg": "Invalid input"}
+            for error in exc.errors()
+        ]})
+
+    application.add_middleware(ErrorHandlerMiddleware)
+    application.add_middleware(RequestLoggerMiddleware)
+    application.add_middleware(TenantContextMiddleware)
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],  # Tightened in production via env config
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=settings.CORS_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
     )
-    # M9 -- ErrorHandlerMiddleware: maps domain exceptions to HTTP status codes
-    application.add_middleware(ErrorHandlerMiddleware)
-    # M3 -- RequestLoggerMiddleware: logs every request entry/exit
-    application.add_middleware(RequestLoggerMiddleware)
-    # M9 -- TenantContextMiddleware: validates X-User-Id, sets request.state.user_id
-    # Registered last so it executes first on every incoming request.
-    application.add_middleware(TenantContextMiddleware)
 
-    # ------------------------------------------------------------------
-    # Router registration
-    # ------------------------------------------------------------------
     application.include_router(health.router, tags=["health"])
-    application.include_router(user.router, prefix="/user", tags=["users"])
+    application.include_router(user.router, tags=["users"])
     application.include_router(upload.router, prefix="/upload-doc", tags=["documents"])
     application.include_router(query.router, prefix="/query", tags=["query"])
     application.include_router(logs.router, prefix="/logs", tags=["observability"])

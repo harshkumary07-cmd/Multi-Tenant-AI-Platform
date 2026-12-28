@@ -11,44 +11,46 @@ Covers:
     - Health endpoint exemption from auth
 """
 
+import secrets
+
 from fastapi.testclient import TestClient
 
 
 class TestUserRoute:
 
     def test_create_user_returns_201(self, client: TestClient) -> None:
-        response = client.post("/user", json={"user_id": "alice"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice"})
         assert response.status_code == 201
 
     def test_create_user_response_contains_user_id(
         self, client: TestClient
     ) -> None:
-        response = client.post("/user", json={"user_id": "alice"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice"})
         assert response.json()["user_id"] == "alice"
 
     def test_create_user_response_contains_created_at(
         self, client: TestClient
     ) -> None:
-        response = client.post("/user", json={"user_id": "alice"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice"})
         assert "created_at" in response.json()
 
     def test_create_user_response_contains_message(
         self, client: TestClient
     ) -> None:
-        response = client.post("/user", json={"user_id": "alice"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice"})
         assert response.status_code == 201
         assert "message" in response.json()
 
     def test_create_user_with_hyphens_returns_201(
         self, client: TestClient
     ) -> None:
-        response = client.post("/user", json={"user_id": "alice-bob"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice-bob"})
         assert response.status_code == 201
 
     def test_create_user_with_underscores_returns_201(
         self, client: TestClient
     ) -> None:
-        response = client.post("/user", json={"user_id": "alice_bob"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice_bob"})
         assert response.status_code == 201
 
     def test_create_user_no_auth_header_required(
@@ -56,21 +58,21 @@ class TestUserRoute:
     ) -> None:
         # /user is in the unauthenticated path list -- no X-User-Id needed
         # because user is being created (bootstrap problem)
-        response = client.post("/user", json={"user_id": "alice"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice"})
         assert response.status_code == 201
 
     def test_user_id_with_spaces_returns_422(self, client: TestClient) -> None:
-        response = client.post("/user", json={"user_id": "alice bob"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice bob"})
         assert response.status_code == 422
 
     def test_user_id_with_special_chars_returns_422(
         self, client: TestClient
     ) -> None:
-        response = client.post("/user", json={"user_id": "alice@bob.com"})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": "alice@bob.com"})
         assert response.status_code == 422
 
     def test_empty_user_id_returns_422(self, client: TestClient) -> None:
-        response = client.post("/user", json={"user_id": ""})
+        response = client.post("/user", json={"password": secrets.token_urlsafe(24), "user_id": ""})
         assert response.status_code == 422
 
     def test_missing_user_id_field_returns_422(self, client: TestClient) -> None:
@@ -81,10 +83,10 @@ class TestUserRoute:
         self, client: TestClient, auth_headers: dict
     ) -> None:
         response = client.post(
-            "/user", json={"user_id": "my-tenant-123"}, headers=auth_headers
+            "/user", json={"password": secrets.token_urlsafe(24), "user_id": "my-tenant-123"}, headers=auth_headers
         )
-        if response.status_code == 201:
-            assert response.json()["user_id"] == "my-tenant-123"
+        assert response.status_code == 201
+        assert response.json()["user_id"] == "my-tenant-123"
 
 
 class TestLogsRoute:

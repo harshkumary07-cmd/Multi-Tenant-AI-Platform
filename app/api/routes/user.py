@@ -1,98 +1,76 @@
-"""
-User registration route.
+"""Account registration and opaque session endpoints."""
 
-POST /user -- register a new tenant identity (Phase 1: stateless).
-
-Phase 1 design (current):
-    - No user database. user_id is returned as-is after format validation.
-    - 201 is returned for any valid format, idempotently.
-    - X-User-Id header is NOT required on this route (user is being created).
-
-Phase 2 design (future):
-    - JWT issued on registration.
-    - UserAlreadyExistsError raised on duplicate.
-    - X-User-Id replaced by Authorization: Bearer <token>.
-
-HTTP codes:
-    201 Created              -- registration accepted
-    422 Unprocessable Entity -- user_id fails format validation
-"""
-
+import sqlite3
 from datetime import UTC, datetime
-from typing import Annotated
 
-from fastapi import APIRouter
-from pydantic import BaseModel, Field, field_validator
+from argon2.exceptions import Argon2Error, InvalidHashError
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from app.logging.logger import get_logger
+from app.config.dependencies import get_current_user_id
+from app.middleware.tenant_context import auth_failure
+from app.services.auth_service import USERNAME, AuthError, AuthService
 
-logger = get_logger(__name__)
 router = APIRouter()
 
 
-class UserCreateRequest(BaseModel):
-    """
-    Request body for POST /user.
-
-    user_id: 1-64 characters, alphanumeric plus hyphens and underscores.
-    """
-
-    user_id: Annotated[str, Field(min_length=1, max_length=64)] = Field(
-        description="Unique tenant identifier. 1-64 chars, alphanumeric + hyphens/underscores.",
-    )
-
-    @field_validator("user_id")
-    @classmethod
-    def validate_user_id_format(cls, value: str) -> str:
-        import re
-        if not re.match(r"^[a-zA-Z0-9_\-]+$", value):
-            raise ValueError(
-                "user_id must contain only alphanumeric characters, hyphens, "
-                "and underscores."
-            )
-        return value
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    user_id: str = Field(min_length=1, max_length=64, pattern=f"^{USERNAME}$")
+    password: SecretStr = Field(min_length=15, max_length=128)
 
 
 class UserCreateResponse(BaseModel):
-    """Response body for POST /user."""
-
-    user_id: str = Field(description="The registered tenant identifier.")
-    created_at: datetime = Field(description="UTC timestamp of registration.")
-    message: str = Field(description="Confirmation message.")
+    user_id: str
+    created_at: datetime
+    message: str
 
 
-@router.post(
-    "",
-    response_model=UserCreateResponse,
-    status_code=201,
-    summary="Register a new user (tenant)",
-    description=(
-        "Phase 1: stateless registration. No auth header required. "
-        "Returns 201 for any valid user_id format. "
-        "Phase 2 will add JWT issuance and duplicate detection."
-    ),
-)
-async def create_user(body: UserCreateRequest) -> UserCreateResponse:
-    """
-    Register a new tenant identity.
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    tenant_id: str
 
-    Phase 1: validates the user_id format and returns it with a timestamp.
-    No persistence. Idempotent -- calling twice with the same user_id
-    produces the same result.
-    """
-    logger.info(
-        "user registration",
-        extra={
-            "event": "USER_REGISTERED",
-            "user_id": body.user_id,
-        },
-    )
 
+def peer(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+@router.post("/user", response_model=UserCreateResponse, status_code=201)
+def create_user(request: Request, body: Credentials) -> UserCreateResponse | JSONResponse:
+    auth: AuthService = request.app.state.auth
+    try:
+        auth.throttle(peer(request), body.user_id, "register")
+        auth.provision(body.user_id, body.password.get_secret_value())
+    except AuthError as exc:
+        return auth_failure(exc.status)
+    except (sqlite3.Error, Argon2Error, InvalidHashError):
+        return auth_failure(503)
     return UserCreateResponse(
         user_id=body.user_id,
-        created_at=datetime.now(tz=UTC),
-        message=(
-            f"User '{body.user_id}' registered successfully. "
-            "Use X-User-Id: {user_id} header on all subsequent requests."
-        ).replace("{user_id}", body.user_id),
+        created_at=datetime.now(UTC),
+        message="Account created. Sign in at /auth/login.",
     )
+
+
+@router.post("/auth/login", response_model=LoginResponse)
+def login(request: Request, response: Response, body: Credentials) -> LoginResponse | JSONResponse:
+    auth: AuthService = request.app.state.auth
+    try:
+        token, tenant = auth.login(body.user_id, body.password.get_secret_value(), peer(request))
+    except AuthError as exc:
+        return auth_failure(exc.status)
+    except (sqlite3.Error, Argon2Error, InvalidHashError):
+        return auth_failure(503)
+    response.headers["Cache-Control"] = "no-store"
+    return LoginResponse(
+        access_token=token, tenant_id=tenant, expires_in=auth.settings.AUTH_SESSION_TTL_SECONDS
+    )
+
+
+@router.post("/auth/logout", status_code=204, dependencies=[Depends(get_current_user_id)])
+def logout() -> Response:
+    """The middleware atomically checks and revokes this session."""
+    return Response(status_code=204)

@@ -28,7 +28,8 @@ Pattern -- test override:
     app.dependency_overrides.clear()
 """
 
-from fastapi import Header, Request
+from fastapi import Depends, Request
+from fastapi.security import HTTPBearer
 
 from app.agents.router_agent import RouterAgent
 from app.cache.cache_service import CacheService
@@ -64,15 +65,11 @@ __all__ = [
 
 def get_current_user_id(
     request: Request,
-    x_user_id: str = Header(..., alias="X-User-Id"),
+    _bearer: object = Depends(HTTPBearer(auto_error=False)),
 ) -> str:
-    """
-    Extract the validated user_id from request.state.
+    """Legacy service parameter user_id denotes the verified storage tenant."""
+    return str(request.state.auth.tenant_id)
 
-    TenantContextMiddleware sets request.state.user_id before any route
-    handler runs. This dependency surfaces it with a clean signature.
-    """
-    return str(request.state.user_id)
 
 # ---------------------------------------------------------------------------
 # Infrastructure providers
@@ -88,7 +85,7 @@ def get_chroma_repository() -> ChromaRepository:
     """
     settings = get_settings()
     client = get_chroma_client()
-    collection = get_or_create_collection(client, settings.CHROMA_COLLECTION_NAME)
+    collection = get_or_create_collection(client, settings.protected_collection)
     return ChromaRepository(collection)
 
 

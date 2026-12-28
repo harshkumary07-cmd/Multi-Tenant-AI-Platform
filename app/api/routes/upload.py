@@ -9,14 +9,14 @@ completes before 201 is returned. A 201 means the document is immediately querya
 HTTP codes:
     201 Created              -- document successfully ingested
     400 Bad Request          -- invalid file type, corrupt file, or empty document
-    401 Unauthorized         -- missing/blank X-User-Id header
+    401 Unauthorized         -- missing or invalid bearer token
     413 Request Entity Too Large -- file exceeds MAX_UPLOAD_SIZE_MB
     422 Unprocessable Entity -- multipart form missing required fields
     500 Internal Server Error -- embedding failure
     503 Service Unavailable  -- ChromaDB unavailable
 """
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
 from app.config.dependencies import get_current_user_id, get_document_service
 from app.logging.logger import get_logger
@@ -49,6 +49,9 @@ async def upload_document(
 
     Returns 201 Created with document metadata when ingestion completes.
     """
+    form = await request.form()
+    if "tenant_id" in form or "role" in form:
+        raise HTTPException(403, "Access denied")
     file_bytes = await file.read()
     filename = file.filename or "upload"
 

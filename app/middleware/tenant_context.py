@@ -1,111 +1,87 @@
-"""
-Tenant context middleware.
-
-Extracts and validates the X-User-Id header on every authenticated request.
-Sets request.state.user_id so that route handlers and downstream middleware
-can access the tenant identifier without re-parsing the header.
-
-Exemptions:
-    /health -- Docker/load-balancer probes must work without auth headers.
-
-Failure behaviour:
-    Missing or blank X-User-Id → 401 Unauthorized (JSON, not HTML).
-    The 401 is returned directly from the middleware without invoking any
-    route handler. ErrorHandlerMiddleware is not involved -- this is a
-    transport-layer concern, not a domain-layer exception.
-
-user_id validation:
-    Phase 1: registration syntax only.
-    Phase 2: JWT signature verification replaces this middleware.
-    The validation rule is a single function (_is_valid_user_id) so
-    Phase 2 can replace it without changing the middleware structure.
-"""
-
-from __future__ import annotations
+"""Authorize before FastAPI reads multipart bodies or resolves service dependencies."""
 
 import re
+import sqlite3
 
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp
 
-from app.logging.logger import get_logger
+from app.services.auth_service import AuthError, AuthService
 
-logger = get_logger(__name__)
+PUBLIC = {("GET", "/health"), ("POST", "/auth/login"), ("POST", "/user")}
+OPERATIONS = {
+    ("POST", "/query"): "query",
+    ("POST", "/upload-doc"): "upload",
+    ("GET", "/logs"): "logs",
+    ("POST", "/auth/logout"): "logout",
+}
+ERRORS = {
+    401: ("UNAUTHORIZED", "Authentication required or invalid credentials."),
+    403: ("FORBIDDEN", "Access denied."),
+    409: ("CONFLICT", "Registration unavailable."),
+    413: ("PAYLOAD_TOO_LARGE", "Credential request exceeds the allowed size."),
+    422: ("INVALID_INPUT", "Invalid request."),
+    429: ("RATE_LIMITED", "Try again later."),
+    503: ("AUTH_UNAVAILABLE", "Authentication unavailable."),
+}
 
-# Header name that carries the tenant identifier.
-USER_ID_HEADER = "X-User-Id"
 
-# Paths that do not require authentication.
-# Equality check -- no wildcards. Adding a new public path is a conscious decision.
-_UNAUTHENTICATED_PATHS: frozenset[str] = frozenset({
-    "/health",
-    "/user",
-    "/docs",
-    "/openapi.json",
-    "/redoc",
-    "/favicon.ico",
-})
-
-def _is_valid_user_id(user_id: str) -> bool:
-    """
-    Phase 1 user_id validation: registration syntax only.
-
-    Phase 2 replacement: verify JWT signature, check expiry, decode claims.
-    This function is the single replacement point.
-    """
-    return re.fullmatch(r"[A-Za-z0-9_-]{1,64}", user_id.strip()) is not None
+def auth_failure(status: int) -> JSONResponse:
+    code, message = ERRORS[status]
+    headers = {"Cache-Control": "no-store"}
+    if status == 401:
+        headers["WWW-Authenticate"] = "Bearer"
+    return JSONResponse(
+        {"error_code": code, "message": message}, status_code=status, headers=headers
+    )
 
 
 class TenantContextMiddleware(BaseHTTPMiddleware):
-    """
-    Validates X-User-Id and stamps request.state.user_id on every request.
-
-    Runs first in the middleware stack (registered last in main.py).
-    All downstream middleware and route handlers can read request.state.user_id.
-    """
-
-    def __init__(self, app: ASGIApp) -> None:
-        super().__init__(app)
-
-    async def dispatch(self, request: Request, call_next: object) -> Response:
-        # Exempt unauthenticated paths
-        if request.url.path in _UNAUTHENTICATED_PATHS:
-            return await call_next(request)  # type: ignore[operator]
-
-        raw_header = request.headers.get(USER_ID_HEADER, "")
-
-        if len(request.headers.getlist(USER_ID_HEADER)) != 1 or not _is_valid_user_id(raw_header):
-            logger.warning(
-                "missing or invalid X-User-Id header",
-                extra={
-                    "event": "AUTH_MISSING_HEADER",
-                    "path": request.url.path,
-                    "method": request.method,
-                },
-            )
-            return JSONResponse(
-                status_code=401,
-                content={
-                    "error_code": "UNAUTHORIZED",
-                    "message": (
-                        "X-User-Id header is required. "
-                        "Provide one ID of 1-64 ASCII letters, digits, underscores or hyphens."
-                    ),
-                },
-            )
-
-        user_id = raw_header.strip()
-        request.state.user_id = user_id
-
-        logger.debug(
-            "tenant context set",
-            extra={
-                "event": "TENANT_CONTEXT_SET",
-                "user_id": user_id,
-                "path": request.url.path,
-            },
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        auth: AuthService = request.app.state.auth
+        route = request.method, request.scope["path"]
+        if route in PUBLIC or (
+            auth.settings.APP_ENV == "development"
+            and route[0] == "GET"
+            and route[1] in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+        ):
+            if route == ("POST", "/user") and not auth.settings.AUTH_REGISTRATION_ENABLED:
+                return auth_failure(403)
+            if request.method == "POST":
+                # Both public POST routes accept small JSON credentials only.
+                sizes = request.headers.getlist("content-length")
+                if (
+                    len(sizes) != 1
+                    or "transfer-encoding" in request.headers
+                    or not re.fullmatch(r"[0-9]{1,4}", sizes[0])
+                    or int(sizes[0]) > 8192
+                ):
+                    return auth_failure(413)
+            return await call_next(request)
+        values = request.headers.getlist("authorization")
+        match = (
+            re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", values[0], flags=re.I | re.ASCII)
+            if len(values) == 1
+            else None
         )
-
-        return await call_next(request)  # type: ignore[operator]
+        if not match:
+            return auth_failure(401)
+        if (
+            "x-user-id" in request.headers
+            or "x-tenant-id" in request.headers
+            or any(k in request.query_params for k in ("tenant_id", "user_id", "role"))
+        ):
+            return auth_failure(403)
+        operation = OPERATIONS.get(route)
+        if not operation:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        try:
+            ctx = await run_in_threadpool(auth.authorize, match[1], operation)
+        except AuthError as exc:
+            return auth_failure(exc.status)
+        except sqlite3.Error:
+            return auth_failure(503)
+        request.state.auth = ctx
+        return await call_next(request)

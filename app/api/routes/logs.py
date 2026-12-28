@@ -16,8 +16,8 @@ Phase 2 (future):
 
 HTTP codes:
     200 OK               -- metrics returned (may all be zero in Phase 1)
-    401 Unauthorized     -- missing/blank X-User-Id header
-    403 Forbidden        -- requesting another user's logs (Phase 2)
+    401 Unauthorized     -- missing or invalid bearer token
+    403 Forbidden        -- owner permission required
 """
 
 from fastapi import APIRouter, Depends

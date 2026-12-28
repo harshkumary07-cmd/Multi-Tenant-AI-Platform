@@ -13,6 +13,7 @@ Critical fixture -- unique_user_id:
     Never hardcode user_id values like "u1" or "test" in any test.
 """
 
+import secrets
 import uuid
 from collections.abc import Generator
 from pathlib import Path
@@ -23,6 +24,7 @@ import pytest
 from chromadb.config import Settings as ChromaSettings
 from fastapi.testclient import TestClient
 
+import main
 from app.vectorstore.tenant import COSINE_DISTANCE
 from main import app
 
@@ -42,7 +44,7 @@ def unique_user_id() -> str:
 
 
 @pytest.fixture
-def client() -> Generator[TestClient, None, None]:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
     """
     FastAPI TestClient for API tests.
 
@@ -57,6 +59,8 @@ def client() -> Generator[TestClient, None, None]:
     Yields:
         TestClient: Configured test client for the application.
     """
+    monkeypatch.setattr(main.settings, "AUTH_DATABASE_PATH", str(tmp_path / "identity.sqlite3"))
+    monkeypatch.setattr(main.settings, "AUTH_REGISTRATION_ENABLED", True)
     mock_collection = MagicMock()
     mock_collection.count.return_value = 0
 
@@ -83,17 +87,12 @@ def client() -> Generator[TestClient, None, None]:
 
 
 @pytest.fixture
-def auth_headers(unique_user_id: str) -> dict[str, str]:
-    """
-    HTTP headers with a valid X-User-Id for authenticated requests.
-
-    Args:
-        unique_user_id: Injected by pytest from the unique_user_id fixture.
-
-    Returns:
-        dict[str, str]: Header dict with X-User-Id set to unique_user_id.
-    """
-    return {"X-User-Id": unique_user_id}
+def auth_headers(client: TestClient, unique_user_id: str) -> dict[str, str]:
+    credentials = {"user_id": unique_user_id, "password": secrets.token_urlsafe(24)}
+    assert client.post("/user", json=credentials).status_code == 201
+    result = client.post("/auth/login", json=credentials)
+    assert result.status_code == 200
+    return {"Authorization": "Bearer " + result.json()["access_token"]}
 
 
 @pytest.fixture
@@ -109,7 +108,7 @@ def chroma_collection(tmp_path):  # type: ignore[no-untyped-def]
     client = chromadb.EphemeralClient(
         settings=ChromaSettings(anonymized_telemetry=False)
     )
-    collection_name = f"test_{tmp_path.name[:20]}"
+    collection_name = f"test_{uuid.uuid4().hex}"
     return client.get_or_create_collection(
         name=collection_name,
         metadata={"hnsw:space": COSINE_DISTANCE},

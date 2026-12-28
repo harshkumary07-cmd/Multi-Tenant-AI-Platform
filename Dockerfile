@@ -59,7 +59,7 @@ COPY --from=builder /opt/venv /opt/venv
 
 # Copy the Hugging Face model cache from builder.
 # Located at /root/.cache/huggingface in the builder stage.
-COPY --from=builder /root/.cache /root/.cache
+COPY --from=builder /root/.cache/huggingface /home/appuser/.cache/huggingface
 
 # Always use the venv Python / pip in subsequent RUN and CMD instructions.
 ENV PATH="/opt/venv/bin:$PATH"
@@ -86,7 +86,7 @@ WORKDIR /app
 COPY --chown=appuser:appgroup . .
 
 # Create the uploads directory the application writes to.
-RUN mkdir -p /app/uploads && chown appuser:appgroup /app/uploads
+RUN mkdir -p /app/uploads /app/data && chown appuser:appgroup /app/uploads /app/data && chmod 700 /app/data
 
 # Switch to non-root user for all subsequent operations.
 USER appuser
@@ -103,4 +103,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
 # Production server: uvicorn with a single worker.
 # For multi-worker deployments, override CMD with:
 #   uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log"]

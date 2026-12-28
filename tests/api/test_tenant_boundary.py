@@ -19,11 +19,12 @@ def test_duplicate_headers(client):
 
 
 @pytest.mark.isolation
-def test_header_scope_only(client, unique_user_id, monkeypatch):
+def test_header_scope_only(client, auth_headers, monkeypatch):
+    unique_user_id = client.get("/logs", headers=auth_headers).json()["user_id"]
     service = MagicMock()
     service.query.return_value = make_query_result(user_id=unique_user_id)
     monkeypatch.setitem(app.dependency_overrides, get_cached_query_service, lambda: service)
-    headers = {"X-User-Id": unique_user_id}
+    headers = auth_headers
     other = unique_user_id + "_other"
     assert client.post("/query", headers=headers, json={"query": "  "}).status_code == 422
     assert (
@@ -46,9 +47,10 @@ def test_header_scope_only(client, unique_user_id, monkeypatch):
     assert upload.ingest.call_args.kwargs["user_id"] == unique_user_id
 
 
-def test_known_p0_unverified_header_selects_another_tenant(client, unique_user_id):
-    """Characterize impersonation separately from the isolation gate until identity is verified."""
-    for claimed in (unique_user_id, unique_user_id + "_other"):
-        response = client.get("/logs", headers={"X-User-Id": claimed})
-        assert response.status_code == 200
-        assert response.json()["user_id"] == claimed
+@pytest.mark.isolation
+def test_p0_header_cannot_select_another_tenant(client, auth_headers, unique_user_id):
+    other = unique_user_id + "_other"
+    assert client.get("/logs", headers={"X-User-Id": other}).status_code == 401
+    for header in ("X-User-Id", "X-Tenant-Id"):
+        assert client.get("/logs", headers={**auth_headers, header: other}).status_code == 403
+    assert client.get("/logs", headers=auth_headers).json()["user_id"] != other

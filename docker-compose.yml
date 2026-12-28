@@ -4,31 +4,8 @@
 #
 # Starts three services: app (FastAPI), chromadb, redis.
 #
-# Quick start:
-#   cp .env.example .env
-#   # Edit .env -- set LLM_API_KEY to your real key
-#   docker compose up
-#
-# First query:
-#   curl -X POST http://localhost:8000/user \
-#        -H "Content-Type: application/json" \
-#        -d '{"user_id": "alice"}'
-#
-#   curl -X POST http://localhost:8000/query \
-#        -H "Content-Type: application/json" \
-#        -H "X-User-Id: alice" \
-#        -d '{"query": "What is machine learning?"}'
-#
-# Data persistence:
-#   Named volumes (chroma-data, redis-data) survive container restarts.
-#   docker compose down          -- stops; data preserved
-#   docker compose down -v       -- stops and DELETES all persisted data
-#
-# Port mapping:
-#   app:      8000:8000  (FastAPI)
-#   chromadb: 8001:8000  (ChromaDB HTTP API -- for local inspection)
-#   redis:    6379:6379  (Redis -- for local inspection with redis-cli)
-# =============================================================================
+# See README for offline identity initialization and login.
+# Only the API is published on loopback. Chroma and Redis are internal.
 
 services:
 
@@ -46,6 +23,8 @@ services:
       # Override localhost defaults with Docker service names.
       # These take precedence over values in .env.
       - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      - AUTH_DATABASE_PATH=/app/data/auth.sqlite3
       - REDIS_HOST=redis
       - APP_HOST=0.0.0.0
       # Ollama runs on the host machine, not in Docker.
@@ -57,9 +36,10 @@ services:
       # On Docker Desktop this is a no-op (already resolved natively).
       - "host.docker.internal:host-gateway"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - uploads:/app/uploads
+      - identity:/app/data
     depends_on:
       chromadb:
         condition: service_healthy
@@ -81,15 +61,13 @@ services:
   chromadb:
     image: chromadb/chroma:0.5.3
     container_name: ai-platform-chromadb
-    ports:
-      - "8001:8000"
     volumes:
       - chroma-data:/chroma/chroma
     environment:
       - IS_PERSISTENT=TRUE
       - ANONYMIZED_TELEMETRY=FALSE
     healthcheck:
-      test: ["CMD", "true"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/heartbeat',timeout=3)"]
       interval: 10s
       timeout: 5s
       start_period: 20s
@@ -110,8 +88,6 @@ services:
         --appendfsync everysec
         --maxmemory 256mb
         --maxmemory-policy allkeys-lru
-    ports:
-      - "6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -133,6 +109,8 @@ volumes:
   redis-data:
     driver: local
   uploads:
+    driver: local
+  identity:
     driver: local
 
 # ---------------------------------------------------------------------------

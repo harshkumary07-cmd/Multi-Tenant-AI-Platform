@@ -4,11 +4,11 @@ Query route.
 POST /query -- submit a natural language question for AI-powered answering.
 
 The full pipeline is: cache lookup → router decision → (RETRIEVE or DIRECT) → response.
-User identity always comes from request.state.user_id (set by TenantContextMiddleware).
+User identity always comes from request.state.auth.tenant_id (set by TenantContextMiddleware).
 
 HTTP codes:
     200 OK                   -- answer produced or no-result response
-    401 Unauthorized         -- missing/blank X-User-Id header
+    401 Unauthorized         -- missing or invalid bearer token
     422 Unprocessable Entity -- request body fails validation
     502 Bad Gateway          -- LLM provider returned an error
     503 Service Unavailable  -- ChromaDB unavailable
@@ -40,7 +40,7 @@ router = APIRouter()
     description=(
         "Routes to DIRECT (general knowledge) or RETRIEVE (document search) "
         "based on query signals and document presence. "
-        "Cache is checked before any pipeline work begins."
+        "After authorization, default searches check the tenant cache before routing."
     ),
 )
 async def submit_query(
