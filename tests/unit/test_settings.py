@@ -15,6 +15,8 @@ These are unit tests -- no infrastructure (ChromaDB, Redis) required.
 All tests run without a .env file by passing fields directly to Settings().
 """
 
+from pathlib import Path
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -45,6 +47,7 @@ def make_settings(**overrides: object) -> Settings:
     """
     defaults: dict[str, object] = {
         "APP_ENV": "development",
+        "AUTH_DATABASE_PATH": str(Path("test.sqlite3").resolve()),
         "LLM_API_KEY": SecretStr("test-key"),
     }
     defaults.update(overrides)
@@ -389,7 +392,7 @@ class TestGetSettingsSummary:
     """Summary output is safe and complete."""
 
     def test_summary_contains_all_settings_keys(self) -> None:
-        """Summary includes a key for every setting."""
+        """Summary includes the allowlisted fields, excluding authentication configuration."""
         s = make_settings()
         summary = get_settings_summary(s)
         expected_keys = {
@@ -403,6 +406,7 @@ class TestGetSettingsSummary:
             "LLM_TIMEOUT_SECONDS", "OLLAMA_BASE_URL", "MAX_UPLOAD_SIZE_MB", "UPLOAD_TIMEOUT_SECONDS",
         }
         assert expected_keys == set(summary.keys())
+        assert summary["OLLAMA_BASE_URL"] == "**********"
 
     def test_summary_api_key_is_always_masked(self) -> None:
         """LLM_API_KEY is always '**********' in the summary."""

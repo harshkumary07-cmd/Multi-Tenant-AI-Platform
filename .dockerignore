@@ -49,3 +49,9 @@ docs
 .vscode
 *.swp
 *.swo
+
+# Private identity database and sidecars
+data/
+*.sqlite*
+*.db
+*.db-*

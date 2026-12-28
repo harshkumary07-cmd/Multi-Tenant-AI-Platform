@@ -38,7 +38,9 @@ Usage:
 """
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -70,6 +72,19 @@ class Settings(BaseSettings):
             "Values: development | staging | production"
         ),
     )
+    AUTH_DATABASE_PATH: str = "data/auth.sqlite3"
+    AUTH_REGISTRATION_ENABLED: bool = False
+    AUTH_SESSION_TTL_SECONDS: int = Field(default=3600, ge=60, le=86400)
+    AUTH_IDLE_TIMEOUT_SECONDS: int = Field(default=900, ge=30, le=86400)
+    AUTH_LOGIN_RATE_LIMIT: int = Field(default=5, ge=1, le=100)
+    AUTH_LOGIN_WINDOW_SECONDS: int = Field(default=300, ge=1, le=3600)
+    CORS_ORIGINS: list[str] = Field(default_factory=list)
+
+    @property
+    def protected_collection(self) -> str:
+        """Keep pre-authentication data outside all authenticated searches."""
+        return "auth_v2_" + self.CHROMA_COLLECTION_NAME
+
     APP_HOST: str = Field(
         default="0.0.0.0",
         description="Host interface for uvicorn to bind to.",
@@ -328,8 +343,30 @@ def validate_startup_config(settings: Settings) -> None:
     errors: list[str] = []
 
     # ------------------------------------------------------------------
-    # Rule 1: chunk overlap must be less than chunk size
+    # Authentication, collection namespace and CORS
     # ------------------------------------------------------------------
+    ollama = urlsplit(settings.OLLAMA_BASE_URL)
+    if ollama.username is not None or ollama.query or ollama.fragment:
+        errors.append("OLLAMA_BASE_URL must exclude credentials, query and fragment.")
+    if settings.AUTH_IDLE_TIMEOUT_SECONDS > settings.AUTH_SESSION_TTL_SECONDS:
+        errors.append("Idle timeout must not exceed absolute session lifetime.")
+    if not settings.AUTH_DATABASE_PATH.strip() or settings.AUTH_DATABASE_PATH == ":memory:":
+        errors.append("A persistent identity file is required.")
+    if len(settings.protected_collection) > 63:
+        errors.append("Chroma collection name is too long for the protected namespace.")
+    for origin in settings.CORS_ORIGINS:
+        parsed = urlsplit(origin)
+        schemes = {"https"} if settings.APP_ENV != "development" else {"http", "https"}
+        if (parsed.scheme not in schemes or not parsed.hostname or "*" in origin
+                or parsed.username is not None or origin != f"{parsed.scheme}://{parsed.netloc}"):
+            errors.append("CORS requires exact origins, HTTPS outside development.")
+    if settings.APP_ENV == "production":
+        if settings.AUTH_REGISTRATION_ENABLED:
+            errors.append("Public registration is disabled in production.")
+        if not Path(settings.AUTH_DATABASE_PATH).is_absolute():
+            errors.append("Production requires an absolute AUTH_DATABASE_PATH.")
+
+    # Rule 1: chunk overlap must be less than chunk size
     if settings.CHUNK_OVERLAP_TOKENS < 0:
         errors.append("CHUNK_OVERLAP_TOKENS must be non-negative.")
     if settings.CHUNK_OVERLAP_TOKENS >= settings.CHUNK_SIZE_TOKENS:
@@ -426,7 +463,7 @@ def get_settings_summary(settings: Settings) -> dict[str, str | int | float | bo
     """
     Return a sanitised dictionary of current settings for startup logging.
 
-    Safe to log: all fields are included but LLM_API_KEY is masked.
+    Allowlisted application fields only. Authentication settings are omitted.
     Calling str() on a SecretStr field automatically produces "**********".
 
     Use this in the lifespan startup hook to emit a single structured log
@@ -465,7 +502,7 @@ def get_settings_summary(settings: Settings) -> dict[str, str | int | float | bo
         "LLM_MODEL_NAME": settings.LLM_MODEL_NAME,
         "LLM_API_KEY": str(settings.LLM_API_KEY),  # always "**********"
         "LLM_TIMEOUT_SECONDS": settings.LLM_TIMEOUT_SECONDS,
-        "OLLAMA_BASE_URL": settings.OLLAMA_BASE_URL,
+        "OLLAMA_BASE_URL": "**********",  # URLs may contain credentials or query tokens.
         "MAX_UPLOAD_SIZE_MB": settings.MAX_UPLOAD_SIZE_MB,
         "UPLOAD_TIMEOUT_SECONDS": settings.UPLOAD_TIMEOUT_SECONDS,
     }

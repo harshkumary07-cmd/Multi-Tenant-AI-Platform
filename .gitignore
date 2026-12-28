@@ -103,3 +103,9 @@ desktop.ini
 # Jupyter notebooks
 # ============================================================
 .ipynb_checkpoints/
+
+# Private identity database and sidecars
+data/
+*.sqlite*
+*.db
+*.db-*
