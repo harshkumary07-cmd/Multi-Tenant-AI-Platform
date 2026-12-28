@@ -9,7 +9,7 @@ Responsibilities:
     - Treat every Redis failure as a cache miss (never propagate)
 
 Cache key format:
-    query:{user_id}:{sha256_hex[:16]}
+    query:v2:{user_id}:{sha256_hex[:16]}
 
     The query string is normalised (lowercased, whitespace collapsed) before
     hashing. This makes "what is revenue?" and "What is Revenue ?" hit the
@@ -27,7 +27,7 @@ Serialisation:
     Deserialisation reconstructs the nested dataclasses from the dict.
 
 Cache invalidation:
-    Uses Redis SCAN with pattern query:{user_id}:* to find and delete all
+    Uses Redis SCAN with pattern query:v2:{user_id}:* to find and delete all
     entries for a user. SCAN is non-blocking (unlike KEYS) and safe for
     production Redis instances with large key counts.
 
@@ -55,7 +55,7 @@ logger = get_logger(__name__)
 
 # Key namespace prefix. All query cache entries share this prefix.
 # Other future namespaces: "upload:", "session:", etc.
-_KEY_PREFIX = "query"
+_KEY_PREFIX = "query:v2"
 
 # Number of SHA-256 hex characters to use in the cache key.
 # 16 chars = 64 bits = negligible collision probability.
@@ -74,14 +74,14 @@ def build_query_cache_key(user_id: str, query_text: str) -> str:
         query_text: The raw query string from the user.
 
     Returns:
-        str: Cache key in the format "query:{user_id}:{sha256_16}".
+        str: Cache key in the format "query:v2:{user_id}:{sha256_16}".
 
     Examples:
         build_query_cache_key("u1", "What is revenue?")
-        -> "query:u1:7c7373fabfa90823"
+        -> "query:v2:u1:7c7373fabfa90823"
 
         build_query_cache_key("u1", "what is revenue?")
-        -> "query:u1:7c7373fabfa90823"  # same key -- normalised
+        -> "query:v2:u1:7c7373fabfa90823"  # same key -- normalised
     """
     normalised = " ".join(query_text.lower().split())
     digest = hashlib.sha256(normalised.encode()).hexdigest()[:_HASH_LENGTH]
@@ -224,7 +224,7 @@ class CacheService:
                     "operation": "get",
                     "user_id": user_id,
                     "key": key,
-                    "error": str(exc),
+                    "error": type(exc).__name__,
                     "cache_available": False,
                 },
             )
@@ -271,7 +271,7 @@ class CacheService:
                     "operation": "set",
                     "user_id": user_id,
                     "key": key,
-                    "error": str(exc),
+                    "error": type(exc).__name__,
                     "cache_available": False,
                 },
             )
@@ -323,7 +323,7 @@ class CacheService:
                     "operation": "invalidate",
                     "user_id": user_id,
                     "pattern": pattern,
-                    "error": str(exc),
+                    "error": type(exc).__name__,
                     "cache_available": False,
                 },
             )

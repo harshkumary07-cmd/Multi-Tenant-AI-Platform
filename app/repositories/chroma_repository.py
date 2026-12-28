@@ -84,6 +84,8 @@ class ChromaRepository:
             return
 
         for chunk in chunks:
+            if chunk.user_id != user_id or chunk.doc_id != doc_id:
+                raise ValueError("Chunk ownership mismatch")
             if not chunk.has_embedding():
                 raise ValueError(
                     f"Chunk {chunk.chunk_id} has no embedding vector. "
@@ -98,7 +100,7 @@ class ChromaRepository:
                 batch = chunks[batch_start : batch_start + WRITE_BATCH_SIZE]
 
                 self._collection.add(
-                    ids=[c.chunk_id for c in batch],
+                    ids=[f"{user_id}:{c.chunk_id}" for c in batch],
                     embeddings=[c.embedding for c in batch],  # type: ignore[arg-type]
                     documents=[c.text for c in batch],
                     metadatas=[  # type: ignore[arg-type]
@@ -186,7 +188,7 @@ class ChromaRepository:
             score = float(1.0 - distance)
             chunk_results.append(
                 ChunkResult(
-                    chunk_id=str(chunk_id),
+                    chunk_id=str(chunk_id).removeprefix(f"{user_id}:"),
                     doc_id=str(metadata.get(DOC_ID_FIELD, "")),
                     source=str(metadata.get(SOURCE_FIELD, "")),
                     chunk_index=int(metadata.get(CHUNK_INDEX_FIELD, 0)),
@@ -243,7 +245,10 @@ class ChromaRepository:
             if not chunk_ids:
                 return 0
 
-            self._collection.delete(ids=chunk_ids)
+            self._collection.delete(
+                ids=chunk_ids,
+                where={"$and": [{USER_ID_FIELD: {"$eq": user_id}}, {DOC_ID_FIELD: {"$eq": doc_id}}]},
+            )
             count = len(chunk_ids)
 
             logger.info(

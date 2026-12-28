@@ -108,13 +108,14 @@ class TestCacheKeyBuilder:
         key = build_query_cache_key("u_tenant", "query text")
         assert "u_tenant" in key
 
-    def test_key_format_is_three_segments(self) -> None:
+    def test_key_format_is_four_segments(self) -> None:
         key = build_query_cache_key("u1", "query")
         parts = key.split(":")
-        assert len(parts) == 3
+        assert len(parts) == 4
         assert parts[0] == "query"
-        assert parts[1] == "u1"
-        assert len(parts[2]) == 16  # 16 hex chars
+        assert parts[1] == "v2"
+        assert parts[2] == "u1"
+        assert len(parts[3]) == 16  # 16 hex chars
 
     def test_normalisation_case_insensitive(self) -> None:
         k1 = build_query_cache_key("u1", "What is Revenue?")
@@ -138,12 +139,12 @@ class TestCacheKeyBuilder:
 
     def test_hash_segment_is_16_chars(self) -> None:
         key = build_query_cache_key("u1", "any query text here")
-        hash_part = key.split(":")[2]
+        hash_part = key.split(":")[3]
         assert len(hash_part) == 16
 
     def test_hash_segment_is_hex(self) -> None:
         key = build_query_cache_key("u1", "query")
-        hash_part = key.split(":")[2]
+        hash_part = key.split(":")[3]
         assert all(c in "0123456789abcdef" for c in hash_part)
 
     def test_deterministic_for_same_input(self) -> None:
@@ -326,7 +327,7 @@ class TestCacheServiceInvalidate:
 
     def test_returns_count_of_deleted_keys(self) -> None:
         mock_client = MagicMock()
-        mock_client.scan.return_value = (0, ["query:u1:abc", "query:u1:def"])
+        mock_client.scan.return_value = (0, ["query:v2:u1:abc", "query:v2:u1:def"])
         svc = make_cache_service(client=mock_client)
         count = svc.invalidate_user_cache("u1")
         assert count == 2
@@ -344,11 +345,11 @@ class TestCacheServiceInvalidate:
         svc = make_cache_service(client=mock_client)
         svc.invalidate_user_cache("u_abc")
         call_kwargs = mock_client.scan.call_args.kwargs
-        assert call_kwargs["match"] == "query:u_abc:*"
+        assert call_kwargs["match"] == "query:v2:u_abc:*"
 
     def test_deletes_found_keys(self) -> None:
         mock_client = MagicMock()
-        keys = ["query:u1:abc", "query:u1:def"]
+        keys = ["query:v2:u1:abc", "query:v2:u1:def"]
         mock_client.scan.return_value = (0, keys)
         svc = make_cache_service(client=mock_client)
         svc.invalidate_user_cache("u1")
@@ -372,8 +373,8 @@ class TestCacheServiceInvalidate:
         mock_client = MagicMock()
         # First scan returns cursor=5 (not done), second returns cursor=0 (done)
         mock_client.scan.side_effect = [
-            (5, ["query:u1:aaa", "query:u1:bbb"]),
-            (0, ["query:u1:ccc"]),
+            (5, ["query:v2:u1:aaa", "query:v2:u1:bbb"]),
+            (0, ["query:v2:u1:ccc"]),
         ]
         svc = make_cache_service(client=mock_client)
         count = svc.invalidate_user_cache("u1")

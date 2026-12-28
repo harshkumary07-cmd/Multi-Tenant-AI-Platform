@@ -45,8 +45,8 @@ from app.vectorstore.tenant import (
 
 def make_chunk(
     index: int = 0,
-    doc_id: str = "doc_test",
-    user_id: str = "u_test",
+    doc_id: str = "doc_abc",
+    user_id: str = "u1",
     source: str = "test.pdf",
     has_embedding: bool = True,
 ) -> Chunk:
@@ -93,8 +93,8 @@ class TestAddChunks:
         repo.add_chunks("u1", "doc_abc", chunks)
         call_kwargs = mock.add.call_args.kwargs
         assert call_kwargs["ids"] == [
-            build_chunk_id("doc_abc", 0),
-            build_chunk_id("doc_abc", 1),
+            "u1:" + build_chunk_id("doc_abc", 0),
+            "u1:" + build_chunk_id("doc_abc", 1),
         ]
 
     def test_calls_collection_add_with_embeddings(self) -> None:

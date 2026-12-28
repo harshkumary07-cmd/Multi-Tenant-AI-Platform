@@ -485,7 +485,7 @@ class TestDocumentService:
              patch("app.services.document_service.embed_chunks", side_effect=self._mock_embed):
             result = service.ingest("u1", VALID_PDF_BYTES, "report.pdf", "pdf")
         assert result.doc_id.startswith("doc_")
-        assert len(result.doc_id) == len("doc_") + 8
+        assert len(result.doc_id) == len("doc_") + 32
 
     def test_ingest_chunks_stored_matches_repository_call(self) -> None:
         service, repo = self._make_service()

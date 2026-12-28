@@ -49,6 +49,7 @@ from app.models.exceptions import (
 from app.rag.parsers.csv_parser import parse_csv
 from app.rag.parsers.pdf_parser import parse_pdf
 from app.repositories.chroma_repository import ChromaRepository
+from app.services.auth_service import AuthService
 from app.services.chunking_service import chunk_text
 from app.services.embedding_service import embed_chunks
 
@@ -64,8 +65,8 @@ _PDF_MAGIC = b"%PDF-"
 
 
 def _generate_doc_id() -> str:
-    """Generate a unique document identifier. Format: 'doc_<8hex>'."""
-    return f"doc_{uuid.uuid4().hex[:8]}"
+    """Generate a unique document identifier. Format: 'doc_<32hex>'."""
+    return f"doc_{uuid.uuid4().hex}"
 
 
 def validate_upload(
@@ -150,6 +151,14 @@ class DocumentService:
         self._repository = repository
         self._settings = settings
         self._cache_service = cache_service
+
+    def delete_owned(self, auth: AuthService, token: str, doc_id: str) -> int:
+        """Internal owner-only deletion. Rollback remains scoped to the new upload."""
+        tenant_id = auth.authorize(token, "delete").tenant_id
+        deleted = self._repository.delete_document(tenant_id, doc_id)
+        if deleted and self._cache_service is not None:
+            self._cache_service.invalidate_user_cache(tenant_id)
+        return deleted
 
     def ingest(
         self,
@@ -278,7 +287,6 @@ class DocumentService:
             if writes_started:
                 logger.error(
                     "ingestion failed after writes started -- cleaning up",
-                    exc_info=True,
                     extra={
                         "event": "INGESTION_CLEANUP",
                         "user_id": user_id,
@@ -299,11 +307,10 @@ class DocumentService:
                 except Exception as cleanup_exc:
                     logger.error(
                         "partial write cleanup FAILED -- manual intervention required",
-                        exc_info=True,
                         extra={
                             "user_id": user_id,
                             "doc_id": doc_id,
-                            "cleanup_error": str(cleanup_exc),
+                            "cleanup_error": type(cleanup_exc).__name__,
                         },
                     )
             raise
