@@ -157,7 +157,7 @@ class Settings(BaseSettings):
     CHUNK_SIZE_TOKENS: int = Field(
         default=512,
         description=(
-            "Maximum tokens per document chunk. "
+            "Maximum characters per document chunk. "
             "512 balances retrieval granularity and context richness. "
             "Consider 256 for highly structured tabular data."
         ),
@@ -165,7 +165,7 @@ class Settings(BaseSettings):
     CHUNK_OVERLAP_TOKENS: int = Field(
         default=50,
         description=(
-            "Token overlap between adjacent chunks. "
+            "Character overlap between adjacent chunks. "
             "Prevents information loss at chunk boundaries. "
             "Must be less than CHUNK_SIZE_TOKENS."
         ),
@@ -330,6 +330,8 @@ def validate_startup_config(settings: Settings) -> None:
     # ------------------------------------------------------------------
     # Rule 1: chunk overlap must be less than chunk size
     # ------------------------------------------------------------------
+    if settings.CHUNK_OVERLAP_TOKENS < 0:
+        errors.append("CHUNK_OVERLAP_TOKENS must be non-negative.")
     if settings.CHUNK_OVERLAP_TOKENS >= settings.CHUNK_SIZE_TOKENS:
         errors.append(
             f"CHUNK_OVERLAP_TOKENS ({settings.CHUNK_OVERLAP_TOKENS}) must be "
