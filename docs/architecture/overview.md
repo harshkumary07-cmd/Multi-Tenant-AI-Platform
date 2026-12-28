@@ -6,7 +6,7 @@
 Client
   │
   ▼
-TenantContextMiddleware   ← validates X-User-Id, stamps request.state.user_id
+TenantContextMiddleware   ← verifies bearer and role, stores request.state.auth
   │
 RequestLoggerMiddleware   ← stamps request_id, logs entry/exit
   │
@@ -39,16 +39,139 @@ Route Handler             ← FastAPI async endpoint
                                                └── LLMProvider.generate()
 ```
 
-## Multi-Tenant Isolation
+## Milestone 02A
 
-These controls scope data to the supplied identifier. The caller can impersonate any valid ID.
+### Identity and ownership
 
-1. **Header validation** — `TenantContextMiddleware` returns 401 on missing, duplicate or malformed `X-User-Id`
-2. **Request state injection** — `get_current_user_id()` dependency reads from `request.state`, never from request body
-3. **Repository filter** — every `ChromaRepository` method requires `user_id` as a positional argument; all ChromaDB queries include `where={"user_id": {"$eq": user_id}}`
-4. **Cache key namespace** — keys are `query:{user_id}:{hash}`, making cross-tenant collisions structurally impossible
-5. **Cache invalidation scope** — `invalidate_user_cache(user_id)` scans `query:{user_id}:*` only
-6. **No-result path** — when retrieval returns zero results for a user, the LLM is not called; it cannot draw on another user's data
+`app/repositories/auth_repository.py` initializes SQLite schema version 1. Users have a
+case-insensitive unique login, immutable random ID, Argon2id hash and active flag. Tenants
+have separate generated IDs. Memberships use a compound primary key (user, tenant), an
+active flag and a constrained role. Sessions reference that pair and contain only a SHA-256
+digest of the random credential plus issue, last-use and expiry times. Attempts store
+digest keys, counters and window boundaries. Short-lived connections enable foreign keys,
+use bound parameters and close after commit or rollback. Provisioning inserts all three
+identity records in one transaction. Unknown schema versions fail closed.
+
+`app/services/auth_service.py` generates 32 random bytes per opaque token. Passwords use
+argon2-cffi with Argon2id, 32 MiB, two iterations and one lane. Two concurrent operations
+per process bound the hashing working memory to roughly 64 MiB plus overhead. Saturation
+returns 503. A dummy verification covers unknown accounts. Valid logins can rehash older
+parameters. Credentials accept 15 to 128 characters. Benchmark before increasing workers.
+See [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
+
+`TenantContextMiddleware` uses an explicit method/path policy before multipart parsing,
+dependency resolution, cache access, embeddings or generation. Every protected request
+checks expiry, active user, tenant, membership and current role in a write transaction.
+Logout deletes the session. Existing in-flight work can finish. An inactive membership
+blocks use while disabled. Delete its sessions for permanent revocation before reactivation.
+This version requires one active membership at login. The CLI creates a personal owner
+account. Existing editor/viewer memberships are enforced server-side. No public membership
+management or workspace switching is available.
+
+| Operation | Required role |
+|---|---|
+| Query (both routes, including cache hits), logout | Viewer, editor or owner |
+| Ingest and invalidate this tenant's answers | Editor or owner |
+| Read placeholder metrics, internal document deletion | Owner |
+
+`get_current_user_id` supplies the verified **tenant** to existing storage services. The
+request logger binds the authenticated account separately. All tenant readers share the
+same corpus. The internal repository expects trusted callers. New document IDs use full
+UUID4 values, physical Chroma IDs include tenant ID, and deletion applies tenant and
+document filters at lookup and removal. The owner-only service checks live authorization.
+Upload rollback can only clean up its own new ID. Redis uses `query:v2:{tenant}:{digest}`
+with ownership checks on read and write. Invalidations scan only that tenant's namespace.
+Cache invalidation remains best-effort, so a Redis fault or racing write can retain stale
+answers until TTL expiry. Explicit top_k bypasses caching.
+
+### Setup and migration
+
+| Setting | Default and policy |
+|---|---|
+| AUTH_DATABASE_PATH | data/auth.sqlite3 locally, /app/data/auth.sqlite3 on the Compose identity volume |
+| AUTH_REGISTRATION_ENABLED | false, rejected if true in production |
+| AUTH_SESSION_TTL_SECONDS | 3600 absolute, maximum 86400 |
+| AUTH_IDLE_TIMEOUT_SECONDS | 900, no greater than absolute lifetime |
+| AUTH_LOGIN_RATE_LIMIT | 5 attempts per normalized login and ten times that per peer |
+| AUTH_LOGIN_WINDOW_SECONDS | 300 seconds, fixed window from first attempt |
+| CORS_ORIGINS | JSON list, empty by default, e.g. `["https://app.example.org"]` |
+
+Use the same environment and service account for provisioning and serving. Development may
+create a missing database. Staging and production require prior initialization. Production
+requires an absolute file path. No accounts, passwords or tokens are seeded.
+
+```bash
+python -m scripts.manage_auth init
+python -m scripts.manage_auth provision alice
+```
+
+The CLI prompts privately and never takes a password on the command line. Keep the database
+on local persistent storage with restricted directory permissions and OS ACLs. Exclude it
+from source, build contexts and public backups. Back up identity data separately and test
+restoration offline. Restoring an old backup may restore revoked sessions, so invalidate
+restored sessions before serving traffic. SQLite serializes writes and is intended for one
+instance. Protect the CLI and filesystem as privileged access.
+
+Historical vectors stay in the original CHROMA_COLLECTION_NAME. The app opens the separate
+`auth_v2_<CHROMA_COLLECTION_NAME>` collection (base name at most 55 characters). Reserve this
+namespace for authenticated data. Keep the collection setting stable. Never run an old
+unauthenticated service against the protected collection. Prior Redis keys are ignored.
+After separate approval, an operator can inspect counts on an isolated historical copy:
+
+```bash
+python -m scripts.manage_auth dry-run
+```
+
+This command uses get_collection and paginated metadata reads only. It prints aggregate
+counts without names or document contents. **No mapping command exists.** Preserve backups,
+verify ownership independently and obtain separate approval before any future mapping.
+Matching a legacy name is insufficient proof of ownership.
+
+### Deployment limits
+
+- Terminate HTTPS at a trusted proxy and restrict backend reachability. Forward Authorization
+  only over a protected connection. Strip untrusted forwarded headers, reject duplicate
+  credentials and cap request sizes at the proxy. Disable request body, token and URL
+  logging throughout the chain. Never put secrets in URLs. Use explicit browser origins.
+- The Docker command disables Uvicorn proxy header interpretation and access logging.
+  Throttling uses the socket peer and a separate account budget, including successful
+  attempts. It never reads forwarded IP headers. A shared proxy can exhaust the peer budget
+  for multiple clients. Set a separate trusted edge limit. Registration has its own buckets.
+  Rate limits and authentication use SQLite even if Redis is down. Database failures deny
+  access with 503. Application startup still requires Redis and Chroma.
+- Only loopback port 8000 is published. Backing services must stay private. Restrict access
+  to the Docker network. Verify the heartbeat probe, non-root model cache, data volume,
+  trusted proxy and restart behavior before deployment. Large uploads and synchronous work
+  still need ingress limits and concurrency testing. Review hosted providers separately.
+- HTTP bearer tokens are replayable if stolen. No MFA, password recovery, distributed
+  session store, token refresh or per-document access control is offered. The application
+  assumes trusted storage and operators. No public deployment was verified.
+
+### Local verification
+
+On Windows with Python 3.12.10 the isolated suite passed 702 tests with 91.60% coverage
+under the existing exclusions. Pydantic is pinned to the tested 2.7.4 because LangChain Core 0.2.43 requires at least that version on Python 3.12.4 and newer. The 43 isolation and 124 API/integration tests overlap.
+The three new security test modules passed 42 tests. Eight simultaneous login requests sharing a two-attempt budget produced two 401 responses and six 429 responses. Ruff, mypy (57 app files), pip check
+and Compose configuration validation passed. Compare against eaaeb18 using the same
+retrieval commands below. The original five endpoints retain their success response
+shapes. Login and logout were added, registration requires a password, protected routes
+require bearer authentication, and validation errors omit rejected values.
+
+The two-tenant test uses temporary SQLite, real Argon2id, FastAPI, actual CSV parsing and
+ephemeral Chroma with deterministic embeddings, a memory cache and LocalProvider.
+It covers concurrent tenants, matching questions, revoked sessions, role changes,
+cross-tenant denial, cache invalidation and historical quarantine. The separate API smoke
+benchmark used real cached MiniLM with 100 misses and 100 hits, verifying source ownership.
+Final TestClient p50/p95 measured 21.917/34.148 ms on misses and 6.367/8.403 ms on hits.
+The dictionary cache and deterministic LocalProvider exclude live network and LLM latency.
+The existing environment lacked the declared OpenAI SDK. A second full suite with
+openai 1.30.0 supplied from a temporary directory also passed all 702 tests, with
+provider calls mocked. Dependency resolution passed against that environment. A clean
+CI installation remains unverified.
+All 12 retrieval configurations at K=5 matched the Milestone 01 quality table. No real
+Redis, networked Chroma, remote LLM, container build/startup, hosted CI, historical
+database access or migration was tested. Docker Desktop's engine pipe was unavailable.
+The following Milestone 01 section records the earlier baseline, including its former P0.
 
 ## Key Design Decisions
 
@@ -63,6 +186,8 @@ See `docs/adr/` for the full Architecture Decision Records:
 Context assembly uses its own character budget in `app/rag/context_assembler.py`. The current implementation uses a 4-chars-per-token approximation. To upgrade to exact tokenisation (e.g. tiktoken for OpenAI, Anthropic tokeniser for Claude), update both the assembler and `app/rag/token_utils.py`.
 
 ## Milestone 01
+
+Historical snapshot before authentication. The risk register and timings describe that revision.
 
 ### Baseline and priorities
 

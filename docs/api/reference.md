@@ -2,15 +2,15 @@
 
 Base URL: `http://localhost:8000`
 
-All endpoints except `GET /health` and `POST /user` require:
-```
-X-User-Id: <your_user_id>
-Content-Type: application/json   (for JSON body endpoints)
-```
+Send `Authorization: Bearer <access_token>` for every protected request. Never send
+`X-User-Id` or `X-Tenant-Id`. Requests with these headers and a valid bearer are denied.
+Identity or role parameters cannot select a workspace. A legacy body/form `user_id` is ignored.
+Explicit tenant or role fields on query and upload are rejected. Only health, login and enabled
+registration are public application routes. API documentation is development-only.
 
 ## Error Response Envelope
 
-All error responses use a consistent structure:
+Authentication and domain failures use this envelope. FastAPI request validation can return `detail`.
 ```json
 {
   "error_code": "SCREAMING_SNAKE_CASE_EXCEPTION_NAME",
@@ -31,24 +31,43 @@ No authentication. Used by Docker HEALTHCHECK and load balancers.
 ---
 
 ### POST /user
-Register a user identity. No `X-User-Id` header required (bootstrap route).
 
-**Request:**
-```json
-{"user_id": "alice-tenant-01"}
-```
-Constraints: 1–64 chars, `[a-zA-Z0-9_-]` only.
+Registration is disabled by default (403) and prohibited in production. Local operators can
+use `python -m scripts.manage_auth provision alice` after initializing the database.
+For enabled registration and login, send a JSON body with a known Content-Length of at most
+8192 bytes. Do not use chunked transfer for these two requests.
 
-**Response 201:**
 ```json
-{
-  "user_id": "alice-tenant-01",
-  "created_at": "2024-06-01T12:00:00+00:00",
-  "message": "User 'alice-tenant-01' registered successfully. Use X-User-Id: alice-tenant-01 header on all subsequent requests."
-}
+{"user_id":"alice","password":"<a unique secret entered privately>"}
 ```
 
-**Errors:** `422` invalid format.
+Login names are case-insensitive, 1 to 64 ASCII letters, digits, underscores or hyphens.
+Passwords accept 15 to 128 characters. Registration returns 201 with `user_id` (login name),
+`created_at` and `message`. Duplicate names return 409. Invalid input returns 422.
+Each provisioned account owns a fresh tenant. Registration cannot recover historical documents.
+
+### POST /auth/login
+
+Use the same two fields. A 200 response contains `access_token`, `token_type` (bearer),
+`expires_in` (absolute lifetime in seconds) and `tenant_id`. Keep the token in memory.
+Inactivity can end the session sooner. Authorization is checked even for cached queries.
+
+### POST /auth/logout
+
+Send the bearer header. A 204 response confirms deletion of this session. Sign in again
+after expiry. Other sessions remain independent.
+
+| Status | Meaning |
+|---|---|
+| 401 | Generic login failure or missing, invalid, expired or revoked credentials |
+| 403 | Registration disabled, conflicting scope, inactive membership or insufficient role |
+| 413 | Credential request length unavailable or too large |
+| 429 | Throttled, wait for the configured window |
+| 503 | Identity or throttle storage unavailable, or password worker capacity reached |
+
+All roles can query. Upload requires editor or owner. Logs require owner.
+There is no public delete endpoint. Upload and logs retain the response key `user_id`
+for the generated tenant ID. Treat document IDs as opaque strings.
 
 ---
 
@@ -63,7 +82,7 @@ Ingest a document. Synchronous: 201 means all chunks are stored and queryable.
 ```json
 {
   "document_id": "doc_a1b2c3d4",
-  "user_id": "alice-tenant-01",
+  "user_id": "tnt_<generated>",
   "filename": "q3-report.pdf",
   "file_type": "pdf",
   "chunks_stored": 47,
@@ -150,7 +169,7 @@ Retrieve operational metrics.
 **Response 200:**
 ```json
 {
-  "user_id": "alice-tenant-01",
+  "user_id": "tnt_<generated>",
   "note": "Phase 1: metrics persistence not yet implemented.",
   "request_metrics": {"total_requests": 0, "avg_latency_ms": 0, "p95_latency_ms": 0},
   "cache_statistics": {"hit_rate_pct": 0.0, "cache_hits": 0, "cache_misses": 0},

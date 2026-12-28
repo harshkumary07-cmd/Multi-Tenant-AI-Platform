@@ -109,7 +109,7 @@ Redis pool, embedding model) are singletons initialised once at startup.
 
 | Feature | Status | Notes |
 |---------|--------|-------|
-| Multi-tenant user isolation | Partial | Tenant scoping only, identity unverified |
+| Multi-tenant user isolation | Implemented | SQLite sessions and role checks |
 | PDF document ingestion | ✅ Implemented | pdfplumber parser |
 | CSV document ingestion | ✅ Implemented | pandas parser |
 | Text chunking with overlap | ✅ Implemented | LangChain RecursiveCharacterTextSplitter |
@@ -180,7 +180,7 @@ graph TB
             end
         end
 
-        subgraph Chroma["ChromaDB :8001"]
+        subgraph Chroma["ChromaDB :8000"]
             COL[documents collection<br/>cosine distance]
         end
 
@@ -194,7 +194,7 @@ graph TB
         OLLAMA[Ollama<br/>host machine]
     end
 
-    U -->|X-User-Id header| MW1
+    U -->|bearer token| MW1
     MW1 --> MW2 --> MW3
     MW3 --> Routes
 
@@ -240,8 +240,6 @@ graph LR
 
     subgraph Ports["Exposed Ports"]
         P1["localhost:8000 → app"]
-        P2["localhost:8001 → chromadb"]
-        P3["localhost:6379 → redis"]
     end
 ```
 
@@ -270,7 +268,7 @@ flowchart TD
 
     H --> I[ChromaDB collection.add<br/>ids, embeddings, documents, metadatas<br/>user_id in every metadata record]
 
-    I --> J[Redis cache invalidation<br/>delete query:user_id:* keys]
+    I --> J[Redis cache invalidation<br/>delete query:v2:tenant_id:* keys]
 
     J --> K([201 UploadResponse<br/>doc_id, chunks_stored, status])
 ```
@@ -319,12 +317,12 @@ sequenceDiagram
     participant EMB as EmbeddingModel
     participant LLM as LLM Provider
 
-    C->>MW: POST /query {query}<br/>X-User-Id: alice
-    MW->>MW: TenantContextMiddleware<br/>validate header, set request.state.user_id
+    C->>MW: POST /query {query}<br/>Authorization: Bearer $TOKEN
+    MW->>MW: TenantContextMiddleware<br/>verify session and role, set request.state.auth
     MW->>MW: RequestLoggerMiddleware<br/>assign request_id, start timer
     MW->>API: dispatch
 
-    API->>Cache: GET query:alice:sha256(query)
+    API->>Cache: GET query:v2:tenant_id:sha256(query)
     alt Cache HIT
         Cache-->>API: cached QueryResult
         API-->>C: 200 {cache_hit: true, ...}
@@ -332,7 +330,7 @@ sequenceDiagram
         Cache-->>API: null
 
         API->>Router: decide(user_id, query_text)
-        Router->>Chroma: count_documents("alice")
+        Router->>Chroma: count_documents(tenant_id)
         Chroma-->>Router: n documents
 
         alt DIRECT route
@@ -343,14 +341,14 @@ sequenceDiagram
             Router-->>API: RouteDecision(RETRIEVE)
             API->>EMB: embed_single(query_text)
             EMB-->>API: [384 floats]
-            API->>Chroma: query(embedding, where={user_id: alice})
+            API->>Chroma: query(embedding, where={user_id: tenant_id})
             Chroma-->>API: top_k ChunkResults
             API->>API: assemble_context(chunks, threshold)
             API->>LLM: generate(messages_with_context)
             LLM-->>API: LLMResponse
         end
 
-        API->>Cache: SET query:alice:sha256(query) TTL=1800s
+        API->>Cache: SET query:v2:tenant_id:sha256(query) TTL=1800s
         API-->>C: 200 {answer, sources, route, tokens, latency}
     end
 ```
@@ -359,23 +357,22 @@ sequenceDiagram
 
 ## 7. Multi-Tenant Design
 
-**Security warning.** Anyone who can reach this API can claim another valid tenant ID.
-Registration is stateless. These filters rely on a trusted caller. Keep the stack private.
-See the [retrieval benchmark and risk register](docs/architecture/overview.md#milestone-01).
+Protected requests require an opaque bearer token. Before parsing uploads or accessing
+the answer cache, the server resolves its digest in SQLite, verifies account, session,
+tenant and membership, and checks the current role. Supplying an identity header cannot
+grant access. The API rejects legacy identity headers on protected requests.
 
-| Layer | Mechanism | Where Enforced |
-|-------|-----------|---------------|
-| **1. Header validation** | Protected requests require one `X-User-Id` matching registration syntax. Invalid header → 401 | `TenantContextMiddleware` |
-| **2. Dependency injection** | `user_id` extracted from `request.state` via `Depends(get_current_user_id)` | `dependencies.py` |
-| **3. Vector store filtering** | Every ChromaDB query includes `where={"user_id": {"$eq": user_id}}` | `ChromaRepository.search_chunks()` |
-| **4. Write-time metadata** | Every stored chunk carries `user_id` in its metadata | `ChromaRepository.add_chunks()` |
-| **5. Cache key namespacing** | Cache keys are `query:{user_id}:{sha256(query)}` — no cross-user collisions | `CacheService` |
-| **6. Cache invalidation scope** | Upload invalidates only `query:{user_id}:*` — other users' caches untouched | `DocumentService` |
+| Operation | Viewer | Editor | Owner |
+|---|---|---|---|
+| Query, including DIRECT and cache hits, or log out | Yes | Yes | Yes |
+| Upload PDF or CSV | No | Yes | Yes |
+| View placeholder metrics or authorize internal deletion | No | No | Yes |
 
-**Structural enforcement:** Every `ChromaRepository` method requires `user_id` as
-a mandatory positional argument with no default value. It is architecturally
-impossible to call any repository method without supplying a user ID — Python
-raises `TypeError` at the call site if it is omitted.
+One account starts with a new personal tenant. All authorized readers of a tenant
+share its documents. Storage and response fields historically named `user_id` on
+uploads and logs hold the verified tenant ID. The login name is never an ownership key.
+
+See the [API reference](docs/api/reference.md) and [security design and migration notes](docs/architecture/overview.md#milestone-02a).
 
 ---
 
@@ -423,7 +420,7 @@ own documents. Correctness is worth more than marginal speed.
 |-----------|---------|---------|---------|
 | API framework | FastAPI | 0.111.0 | REST API, dependency injection, OpenAPI docs |
 | ASGI server | Uvicorn (standard) | 0.29.0 | Production-grade async server |
-| Data validation | Pydantic v2 | 2.7.1 | Request/response schema validation |
+| Data validation | Pydantic v2 | 2.7.4 | Request/response schema validation |
 | Settings | pydantic-settings | 2.2.1 | Type-safe environment variable loading |
 | HTTP client | httpx | 0.27.0 | Ollama API calls, test client |
 
@@ -486,7 +483,7 @@ ai-platform/
 │   │   └── timing.py             # LatencyTracker for pipeline stage timing
 │   │
 │   ├── middleware/               # ASGI middleware (executed before route handlers)
-│   │   ├── tenant_context.py     # Validates X-User-Id header, sets request.state
+│   │   ├── tenant_context.py     # Validates bearer token, sets request.state
 │   │   ├── request_logger.py     # Per-request structured log entry
 │   │   └── error_handler.py      # Maps domain exceptions to HTTP status codes
 │   │
@@ -585,10 +582,10 @@ cp .env.example .env
 chroma run --host localhost --port 8001
 
 # 7. Start Redis (separate terminal)
-redis-server
+redis-server --bind 127.0.0.1
 
 # 8. Start the API server
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn main:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
 
 # 9. Verify
 curl http://localhost:8000/health
@@ -613,7 +610,8 @@ cd ai-platform
 cp .env.example .env
 # Set LLM_API_KEY in .env (or keep LLM_PROVIDER=local for development)
 
-# 3. Start all services
+# 3. Initialize and provision before first startup (see section 14)
+# Then start all services
 docker compose up
 
 # The first run downloads images and builds the app image (~2-3 minutes).
@@ -650,12 +648,14 @@ docker compose down -v
 | Service | Host port | Container port | Use |
 |---------|-----------|---------------|-----|
 | FastAPI app | 8000 | 8000 | All API calls |
-| ChromaDB | 8001 | 8000 | Direct vector DB inspection |
-| Redis | 6379 | 6379 | Direct cache inspection (`redis-cli`) |
+| ChromaDB | Internal | 8000 | Compose network only |
+| Redis | Internal | 6379 | Compose network only |
 
 ---
 
 ## 13. Environment Variables
+
+See [identity settings](docs/architecture/overview.md#milestone-02a) for authentication defaults and deployment requirements.
 
 All variables are read from `.env` (development) or injected as environment variables
 (Docker / production). The `docker-compose.yml` overrides `CHROMA_HOST`, `REDIS_HOST`,
@@ -671,7 +671,7 @@ and `OLLAMA_BASE_URL` with Docker service names automatically.
 | `APP_ENV` | `development` | No | `development` (Swagger UI enabled) · `production` (Swagger disabled) |
 | `LOG_LEVEL` | `INFO` | No | `DEBUG` · `INFO` · `WARNING` · `ERROR` |
 | `CHROMA_HOST` | `localhost` | No | ChromaDB hostname. Docker Compose overrides to `chromadb`. |
-| `CHROMA_PORT` | `8000` | No | ChromaDB internal port (not the host-mapped 8001) |
+| `CHROMA_PORT` | `8000` | No | Compose internal port (local default 8001) |
 | `CHROMA_COLLECTION_NAME` | `documents` | No | Single shared collection for all tenants |
 | `REDIS_HOST` | `localhost` | No | Redis hostname. Docker Compose overrides to `redis`. |
 | `REDIS_PORT` | `6379` | No | Redis port |
@@ -683,15 +683,15 @@ and `OLLAMA_BASE_URL` with Docker service names automatically.
 | `CHUNK_OVERLAP_TOKENS` | `50` | No | Character overlap between adjacent chunks |
 | `RETRIEVAL_TOP_K` | `5` | No | Candidate chunks to retrieve per query (range: 1–20) |
 | `RETRIEVAL_CONFIDENCE_THRESHOLD` | `0.25` | No | Minimum cosine similarity to include a chunk (0.0–1.0) |
-| `MAX_UPLOAD_SIZE_MB` | `50` | No | Maximum file size enforced before reading bytes |
-| `UPLOAD_TIMEOUT_SECONDS` | `120` | No | Max seconds for the synchronous upload pipeline |
+| `MAX_UPLOAD_SIZE_MB` | `50` | No | Upload limit checked after reading bytes |
+| `UPLOAD_TIMEOUT_SECONDS` | `120` | No | Configured upload budget, currently unenforced |
 
 ---
 
 ## 14. API Endpoints
 
-All endpoints except `/health` and `POST /user` require the `X-User-Id: <user_id>`
-header.
+Use one `Authorization: Bearer <token>` header for queries, uploads, logs and logout.
+The local examples assume an authenticated session. Do not send credentials in URLs.
 
 ### `GET /health`
 
@@ -711,36 +711,42 @@ curl http://localhost:8000/health
 
 ---
 
-### `POST /user`
+### Registration and sessions
 
-Validate a proposed identifier. This optional, stateless endpoint does not
-authenticate the caller, reserve an ID or issue a credential.
+Public registration defaults to disabled and is blocked in production. For an operator-created
+account, initialize storage and provision a username once in the same environment as the API.
+The CLI prompts for a password without echoing it. Use 15 to 128 characters.
 
 ```bash
-curl -X POST http://localhost:8000/user \
-     -H "Content-Type: application/json" \
-     -d '{"user_id": "alice"}'
+python -m scripts.manage_auth init
+python -m scripts.manage_auth provision alice
 ```
 
-**Request body:**
+For Compose, use the persistent identity volume instead of the host database. Before first startup
+run `docker compose build app`, then `docker compose run --rm --no-deps app python -m scripts.manage_auth init`
+and `docker compose run --rm --no-deps app python -m scripts.manage_auth provision alice`.
 
-```json
-{"user_id": "alice"}
+With the server running, this Python example keeps credentials out of shell history.
+
+```python
+import getpass
+import httpx
+
+with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False) as client:
+    login = client.post("/auth/login", json={"user_id": "alice", "password": getpass.getpass()})
+    login.raise_for_status()
+    client.headers["Authorization"] = "Bearer " + login.json()["access_token"]
+    try:
+        reply = client.post("/query", json={"query": "Summarise my uploaded document"})
+        reply.raise_for_status()
+        print(reply.json()["route"])
+    finally:
+        client.post("/auth/logout").raise_for_status()
 ```
 
-`user_id` constraints: 1–64 characters, alphanumeric, hyphens, and underscores only.
-
-**Response 201:**
-
-```json
-{
-  "user_id": "alice",
-  "created_at": "2024-06-01T12:00:00Z",
-  "message": "User 'alice' registered successfully. Use X-User-Id: alice header on all subsequent requests."
-}
-```
-
-Invalid identifiers return `422`. Reusing a valid identifier returns `201`.
+The curl snippets below use `$TOKEN` as a placeholder for a separate active session.
+Prefer an in-memory client on shared machines since shell arguments can be visible.
+Development Swagger supports the Authorize button. Use HTTPS away from loopback.
 
 ---
 
@@ -751,7 +757,7 @@ is returned only after all chunks are stored in ChromaDB.
 
 ```bash
 curl -X POST http://localhost:8000/upload-doc \
-     -H "X-User-Id: alice" \
+     -H "Authorization: Bearer $TOKEN" \
      -F "file=@/path/to/document.pdf" \
      -F "file_type=pdf"
 ```
@@ -765,7 +771,7 @@ curl -X POST http://localhost:8000/upload-doc \
 ```json
 {
   "document_id": "doc_a1b2c3d4",
-  "user_id": "alice",
+  "user_id": "tnt_<generated>",
   "filename": "document.pdf",
   "file_type": "pdf",
   "chunks_stored": 42,
@@ -794,7 +800,7 @@ from the user's documents or answer from general LLM knowledge.
 ```bash
 curl -X POST http://localhost:8000/query \
      -H "Content-Type: application/json" \
-     -H "X-User-Id: alice" \
+     -H "Authorization: Bearer $TOKEN" \
      -d '{"query": "What are the main findings in this document?", "top_k": 5}'
 ```
 
@@ -869,7 +875,7 @@ curl -X POST http://localhost:8000/query \
 
 | Code | Error | Cause |
 |------|-------|-------|
-| 401 | `UNAUTHORIZED` | Missing or invalid `X-User-Id` header |
+| 401 | `UNAUTHORIZED` | Missing, invalid, expired or revoked bearer token |
 | 422 | Validation error | Invalid request body |
 | 502 | `LLM_PROVIDER_ERROR` | LLM API returned an error |
 | 503 | `VECTOR_STORE_UNAVAILABLE` | ChromaDB unreachable |
@@ -879,18 +885,18 @@ curl -X POST http://localhost:8000/query \
 
 ### `GET /logs`
 
-Return placeholder counters for the supplied tenant ID.
+Return placeholder counters for the authenticated tenant owner.
 
 ```bash
 curl http://localhost:8000/logs \
-     -H "X-User-Id: alice"
+     -H "Authorization: Bearer $TOKEN"
 ```
 
 **Response 200:**
 
 ```json
 {
-  "user_id": "alice",
+  "user_id": "tnt_<generated>",
   "note": "Metrics persistence not yet implemented. Values are placeholders.",
   "request_metrics": {"total_requests": 0, "avg_latency_ms": 0},
   "cache_statistics": {"hit_rate_pct": 0.0, "cache_hits": 0, "cache_misses": 0},
@@ -920,14 +926,14 @@ without reading every page.
 ```bash
 # Upload a paper
 curl -X POST http://localhost:8000/upload-doc \
-     -H "X-User-Id: researcher-1" \
+     -H "Authorization: Bearer $TOKEN" \
      -F "file=@attention_is_all_you_need.pdf" \
      -F "file_type=pdf"
 
 # Query for specific findings
 curl -X POST http://localhost:8000/query \
      -H "Content-Type: application/json" \
-     -H "X-User-Id: researcher-1" \
+     -H "Authorization: Bearer $TOKEN" \
      -d '{"query": "What attention mechanism does the Transformer use and how many heads?"}'
 ```
 
@@ -944,14 +950,14 @@ A data analyst uploads a sales CSV and asks questions without writing SQL or Pyt
 ```bash
 # Upload CSV
 curl -X POST http://localhost:8000/upload-doc \
-     -H "X-User-Id: analyst-bob" \
+     -H "Authorization: Bearer $TOKEN" \
      -F "file=@q3_sales.csv" \
      -F "file_type=csv"
 
 # Query for summary statistics
 curl -X POST http://localhost:8000/query \
      -H "Content-Type: application/json" \
-     -H "X-User-Id: analyst-bob" \
+     -H "Authorization: Bearer $TOKEN" \
      -d '{"query": "Which product category had the highest revenue in Q3?"}'
 ```
 
@@ -968,14 +974,14 @@ qualifications, skills, or experience.
 ```bash
 # Upload a resume
 curl -X POST http://localhost:8000/upload-doc \
-     -H "X-User-Id: hr-team" \
+     -H "Authorization: Bearer $TOKEN" \
      -F "file=@candidate_resume.pdf" \
      -F "file_type=pdf"
 
 # Query for specific information
 curl -X POST http://localhost:8000/query \
      -H "Content-Type: application/json" \
-     -H "X-User-Id: hr-team" \
+     -H "Authorization: Bearer $TOKEN" \
      -d '{"query": "What programming languages does this candidate know?"}'
 ```
 
@@ -994,7 +1000,7 @@ the router bypasses retrieval.
 # No documents uploaded for this user
 curl -X POST http://localhost:8000/query \
      -H "Content-Type: application/json" \
-     -H "X-User-Id: new-user" \
+     -H "Authorization: Bearer $TOKEN" \
      -d '{"query": "What is the difference between supervised and unsupervised learning?"}'
 ```
 
@@ -1012,13 +1018,13 @@ The response retains the original `latency_ms`. Measure elapsed time at the clie
 ```bash
 # First query with an empty cache
 curl -X POST http://localhost:8000/query \
-     -H "X-User-Id: alice" \
+     -H "Authorization: Bearer $TOKEN" \
      -d '{"query": "Summarise the uploaded report"}'
 # Expected cache_hit is false
 
 # Repeat before expiry or invalidation
 curl -X POST http://localhost:8000/query \
-     -H "X-User-Id: alice" \
+     -H "Authorization: Bearer $TOKEN" \
      -d '{"query": "Summarise the uploaded report"}'
 # Expected cache_hit is true
 ```
@@ -1026,6 +1032,8 @@ curl -X POST http://localhost:8000/query \
 ---
 
 ## 16. Testing and Validation
+
+Current [authentication verification](docs/architecture/overview.md#milestone-02a) uses temporary identity databases and generated credentials.
 
 See [Milestone 01](docs/architecture/overview.md#milestone-01) for offline MiniLM evaluation,
 reproduction commands and measured results. Explicit `top_k` bypasses both cache reads
@@ -1071,7 +1079,7 @@ python -m pytest --cov=app --cov-report=term-missing
 | **EmbeddingService** | Model loading, batch encoding, singleton behaviour |
 | **LLM providers** | LocalProvider, OllamaProvider (mocked HTTP), error handling |
 | **CacheService** | Cache hit/miss, TTL variants, invalidation |
-| **Middleware** | TenantContext header validation, error handler HTTP mapping |
+| **Middleware** | Bearer session and permission checks, error handler HTTP mapping |
 | **API routes** | All endpoints — success, validation errors, service errors |
 | **Integration** | End-to-end ChromaDB: add → search → delete → count |
 
@@ -1080,7 +1088,7 @@ python -m pytest --cov=app --cov-report=term-missing
 The following have been verified through testing:
 
 - **Tenant filtering:** Repository tests check filtering for distinct supplied IDs.
-  Callers can still choose another user's ID.
+  Authenticated integration tests reject attempts to select another tenant.
 - **No hallucination guard:** The LLM is not called when no chunks meet the
   confidence threshold. `answer` is `null`, not a hallucinated response.
 - **Cache invalidation:** Uploading a new document clears that user's cache
@@ -1094,6 +1102,8 @@ The following have been verified through testing:
 ---
 
 ## 17. Screenshots
+
+Historical examples predate bearer authentication and internal-only database ports.
 
 ### System Architecture
 
@@ -1138,7 +1148,7 @@ The following table maps each assignment requirement to the implementation:
 
 | Assignment Requirement | Implementation | Status |
 |----------------------|----------------|--------|
-| **Multi-user system with data isolation** | Scoping only (identity unverified) via header validation, DI injection, ChromaDB `where` filter, write-time metadata, cache key namespacing, scoped invalidation | Partial |
+| **Multi-user system with data isolation** | Server-verified membership, tenant metadata and cache namespacing | Locally tested |
 | **Document upload (PDF)** | pdfplumber-based parser, page-by-page extraction | ✅ Complete |
 | **Document upload (CSV)** | pandas-based parser, rows converted to text | ✅ Complete |
 | **Chunking** | LangChain RecursiveCharacterTextSplitter, 512 characters, 50 overlap | ✅ Complete |
@@ -1149,9 +1159,9 @@ The following table maps each assignment requirement to the implementation:
 | **AI Agent (DIRECT vs RETRIEVE)** | RouterAgent with 5 deterministic rules | ✅ Complete |
 | **POST /upload-doc** | Multipart form, sync pipeline, structured response | ✅ Complete |
 | **POST /query** | Full RAG + routing + caching, structured response | ✅ Complete |
-| **POST /user** | Stateless ID validation without conflict detection | Partial |
+| **POST /user** | Controlled registration with password and duplicate checks | Implemented |
 | **GET /logs** | Endpoint scaffolded, schema defined | ⚠️ Stub (no persistence) |
-| **Caching (Redis)** | Per-user TTL cache, automatic invalidation on upload | ✅ Complete |
+| **Caching (Redis)** | Per-tenant TTL cache, automatic invalidation on upload | ✅ Complete |
 | **Performance optimisation** | Cache-first query path, singleton model, batch embeddings, routing to skip retrieval | ✅ Complete |
 | **Logging** | Structured JSON logging, request_id, user_id, latency on every entry | ✅ Complete |
 | **Monitoring** | Token usage tracked per response, pipeline stage latency in logs | ✅ Complete |
@@ -1190,12 +1200,11 @@ understood before using the platform in a real production context:
    it requires uncommenting the package and adding `LLM_PROVIDER=anthropic`
    support to the factory.
 
-6. **No authentication.** The `X-User-Id` header is a simple string identifier,
-   not a signed token. In production, this should be replaced with JWT-based
-   auth.
+6. **Single-instance identity storage.** SQLite serializes session updates. There is no
+   public role administration, password recovery or multi-workspace selector.
 
-7. **No document deletion endpoint.** Once a document is uploaded, it can only
-   be deleted programmatically via the admin API or by clearing the collection.
+7. **No document deletion endpoint.** Internal deletion requires an owner session.
+   Failed ingestion can roll back its own new document.
 
 8. **RouterAgent uses string matching only.** The DIRECT/RETRIEVE decision is
    deterministic but can misroute edge cases (e.g., a question about content in
@@ -1211,7 +1220,6 @@ These improvements are identified as the natural next steps for the platform:
 |----------|------------|-----------|
 | High | **Async ingestion with background tasks** | Decouple upload response from processing time; use FastAPI `BackgroundTasks` or Celery |
 | High | **Metrics persistence (GET /logs)** | Store per-user request counts, latency, token usage in Redis or a lightweight DB |
-| High | **JWT-based authentication** | Replace `X-User-Id` header with signed tokens for real security |
 | Medium | **Exact token counting (tiktoken)** | Replace character approximation with BPE token counting for OpenAI models |
 | Medium | **DELETE /upload-doc/{document_id}** | Allow users to remove documents and trigger cache invalidation |
 | Medium | **Document re-embedding script** | `scripts/reingest.sh` — already scaffolded, needs implementation |
@@ -1250,27 +1258,24 @@ deployment practices.*
 # Start platform
 docker compose up
 
-# Register user
-curl -X POST http://localhost:8000/user \
-     -H "Content-Type: application/json" \
-     -d '{"user_id": "myuser"}'
+# Provision once and sign in as described in section 14 before using $TOKEN.
 
 # Upload PDF
 curl -X POST http://localhost:8000/upload-doc \
-     -H "X-User-Id: myuser" \
+     -H "Authorization: Bearer $TOKEN" \
      -F "file=@document.pdf" \
      -F "file_type=pdf"
 
 # Upload CSV
 curl -X POST http://localhost:8000/upload-doc \
-     -H "X-User-Id: myuser" \
+     -H "Authorization: Bearer $TOKEN" \
      -F "file=@data.csv" \
      -F "file_type=csv"
 
 # Query
 curl -X POST http://localhost:8000/query \
      -H "Content-Type: application/json" \
-     -H "X-User-Id: myuser" \
+     -H "Authorization: Bearer $TOKEN" \
      -d '{"query": "What does this document say about X?"}'
 
 # Health check
