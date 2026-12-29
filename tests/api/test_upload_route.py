@@ -60,6 +60,51 @@ def _pdf_payload(content: bytes = b"%PDF-1.4 minimal content here for testing pu
     }
 
 
+def test_multipart_size_limits(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(app.state.auth.settings, "MAX_UPLOAD_SIZE_MB", 1)
+    service = _mock_service(_make_document_record())
+    monkeypatch.setitem(app.dependency_overrides, get_document_service, lambda: service)
+    limit = 1024 * 1024
+
+    def upload(size):
+        return client.post(
+            "/upload-doc", headers=auth_headers, data={"file_type": "pdf"},
+            files=_pdf_payload(b"x" * size),
+        )
+
+    for length in ("1", "5000"):
+        malformed = client.post(
+            "/upload-doc", headers={**auth_headers, "Content-Length": length},
+            data={"file_type": "pdf"}, files=_pdf_payload(),
+        )
+        assert malformed.status_code == 400
+    for length in ("abc", "-1", "99999999999999"):
+        assert client.post(
+            "/upload-doc", headers={**auth_headers, "Content-Length": length},
+            files=_pdf_payload(),
+        ).status_code == 413
+    missing = client.build_request("POST", "/upload-doc", headers=auth_headers, files=_pdf_payload())
+    del missing.headers["content-length"]
+    assert client.send(missing).status_code == 413
+    assert upload(limit + 1).status_code == 413
+    service.ingest.assert_not_called()
+    assert upload(limit).status_code == 201
+    assert len(service.ingest.call_args.kwargs["file_bytes"]) == limit
+
+    from starlette.requests import Request
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("oversized body reached multipart parser")
+
+    monkeypatch.setattr(Request, "form", forbidden)
+    assert upload(limit + 65536).status_code == 413
+    assert client.post(
+        "/upload-doc", headers={**auth_headers, "Transfer-Encoding": "chunked"},
+        content=iter([b"x"]),
+    ).status_code == 413
+    service.ingest.assert_called_once()
+
+
 class TestUploadRouteAuthentication:
 
     def test_missing_header_returns_401(self, client: TestClient) -> None:

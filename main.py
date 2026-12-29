@@ -35,7 +35,11 @@ from app.config.settings import get_settings, get_settings_summary, validate_sta
 from app.logging.logger import configure_logging, get_logger
 from app.middleware.error_handler import ErrorHandlerMiddleware
 from app.middleware.request_logger import RequestLoggerMiddleware
-from app.middleware.tenant_context import TenantContextMiddleware, auth_failure
+from app.middleware.tenant_context import (
+    TenantContextMiddleware,
+    UploadLengthMiddleware,
+    auth_failure,
+)
 from app.services.auth_service import AuthService
 from app.services.embedding_service import initialise_embedding_model
 from app.vectorstore.client import close_chroma_client, initialise_chroma
@@ -190,6 +194,7 @@ def create_app() -> FastAPI:
             for error in exc.errors()
         ]})
 
+    application.add_middleware(UploadLengthMiddleware)
     application.add_middleware(ErrorHandlerMiddleware)
     application.add_middleware(RequestLoggerMiddleware)
     application.add_middleware(TenantContextMiddleware)

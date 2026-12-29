@@ -4,9 +4,11 @@ import re
 import sqlite3
 
 from starlette.concurrency import run_in_threadpool
+from starlette.formparsers import MultiPartException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.services.auth_service import AuthError, AuthService
 
@@ -21,7 +23,7 @@ ERRORS = {
     401: ("UNAUTHORIZED", "Authentication required or invalid credentials."),
     403: ("FORBIDDEN", "Access denied."),
     409: ("CONFLICT", "Registration unavailable."),
-    413: ("PAYLOAD_TOO_LARGE", "Credential request exceeds the allowed size."),
+    413: ("PAYLOAD_TOO_LARGE", "Request exceeds the allowed size."),
     422: ("INVALID_INPUT", "Invalid request."),
     429: ("RATE_LIMITED", "Try again later."),
     503: ("AUTH_UNAVAILABLE", "Authentication unavailable."),
@@ -36,6 +38,32 @@ def auth_failure(status: int) -> JSONResponse:
     return JSONResponse(
         {"error_code": code, "message": message}, status_code=status, headers=headers
     )
+
+
+class UploadLengthMiddleware:
+    """Check the stream before multipart parsing, inside the authentication gate."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        expected = scope.get("state", {}).get("upload_length")
+        if expected is None:
+            await self.app(scope, receive, send)
+            return
+        remaining = expected
+
+        async def bounded() -> Message:
+            nonlocal remaining
+            message = await receive()
+            if message["type"] == "http.request":
+                remaining -= len(message.get("body", b""))
+                if remaining < 0 or (not message.get("more_body", False) and remaining):
+                    # Starlette closes any partially spooled files on this exception.
+                    raise MultiPartException("Invalid upload length")
+            return message
+
+        await self.app(scope, bounded, send)
 
 
 class TenantContextMiddleware(BaseHTTPMiddleware):
@@ -83,5 +111,17 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
             return auth_failure(exc.status)
         except sqlite3.Error:
             return auth_failure(503)
+        if operation == "upload":
+            # Bound multipart parsing and spooling before FastAPI reads the body.
+            sizes = request.headers.getlist("content-length")
+            maximum = auth.settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024 + 65536
+            if (
+                len(sizes) != 1
+                or "transfer-encoding" in request.headers
+                or not re.fullmatch(r"[0-9]{1,12}", sizes[0])
+                or int(sizes[0]) > maximum
+            ):
+                return auth_failure(413)
+            request.state.upload_length = int(sizes[0])
         request.state.auth = ctx
         return await call_next(request)

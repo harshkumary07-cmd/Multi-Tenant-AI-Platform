@@ -43,7 +43,7 @@ router = APIRouter()
         "After authorization, default searches check the tenant cache before routing."
     ),
 )
-async def submit_query(
+def submit_query(
     request: Request,
     body: QueryRequest,
     user_id: str = Depends(get_current_user_id),

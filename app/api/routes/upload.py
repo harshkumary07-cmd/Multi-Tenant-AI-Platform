@@ -17,6 +17,7 @@ HTTP codes:
 """
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from app.config.dependencies import get_current_user_id, get_document_service
 from app.logging.logger import get_logger
@@ -52,7 +53,10 @@ async def upload_document(
     form = await request.form()
     if "tenant_id" in form or "role" in form:
         raise HTTPException(403, "Access denied")
-    file_bytes = await file.read()
+    limit = request.app.state.auth.settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    file_bytes = await file.read(limit + 1)
+    if len(file_bytes) > limit:
+        raise HTTPException(413, "Upload exceeds the configured file size limit")
     filename = file.filename or "upload"
 
     logger.info(
@@ -66,7 +70,8 @@ async def upload_document(
         },
     )
 
-    record = service.ingest(
+    record = await run_in_threadpool(
+        service.ingest,
         user_id=user_id,
         file_bytes=file_bytes,
         filename=filename,
