@@ -2,6 +2,7 @@
 
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -105,11 +106,38 @@ def test_two_tenants(client, monkeypatch):
         conn.execute("UPDATE memberships SET role='editor' WHERE tenant_id=?", (a,))
     with pytest.raises(AuthError):
         service.delete_owned(auth, token, documents["ridge"])
-    assert upload(ha, "updated").status_code == 201
+    # A failed Redis SCAN leaves the old answer physically present after recovery.
+    with monkeypatch.context() as outage:
+        outage.setattr(cache, "scan", MagicMock(side_effect=ConnectionError("offline")))
+        old = dict(cache.values)
+        assert upload(ha, "updated").status_code == 201
+        assert cache.values == old
+        cache.scan.assert_called_once()
     assert query(ha).json()["cache_hit"] is False
     assert query(hb).json()["cache_hit"] is True
     with auth.repo.connection(write=True) as conn:
         conn.execute("UPDATE memberships SET role='owner' WHERE tenant_id=?", (a,))
+    # A generation started against old documents must never fill the new cache.
+    dependencies.get_cache_service().invalidate_user_cache(a)
+    entered, resume = Event(), Event()
+    generate = LocalProvider.generate
+
+    def delayed(self, messages):
+        entered.set()
+        assert resume.wait(10)
+        return generate(self, messages)
+
+    with monkeypatch.context() as race, ThreadPoolExecutor(max_workers=1) as worker:
+        race.setattr(LocalProvider, "generate", delayed)
+        pending = worker.submit(query, ha)
+        try:
+            assert entered.wait(10)
+            assert upload(ha, "concurrent").status_code == 201
+        finally:
+            resume.set()
+        assert pending.result().status_code == 200
+    assert not query(ha).json()["cache_hit"]
+    assert query(ha).json()["cache_hit"] and query(hb).json()["cache_hit"]
     assert service.delete_owned(auth, token, documents["ridge"]) == 1
     assert repo.count_documents(b) == 1 and query(hb).json()["cache_hit"]
     assert query(ha).status_code == 200

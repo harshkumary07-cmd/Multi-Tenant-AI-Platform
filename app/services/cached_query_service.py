@@ -12,7 +12,7 @@ POST /query route handler. The wrapping chain is:
 Cache behaviour:
     1. Check cache: build_query_cache_key(user_id, query) -> Redis GET
     2. HIT:  return cached QueryResult (with cache_hit=True) immediately.
-             No embedding, no ChromaDB query, no LLM call.
+             The revision check reads Chroma IDs without embedding or generation.
     3. MISS: delegate to RoutedQueryService.query()
     4. Write the result to cache (regardless of route or answer presence)
     5. Return the result
@@ -31,6 +31,8 @@ Module 9 extension note:
     dependencies. For testing, inject mock CacheService and
     RoutedQueryService instances.
 """
+
+from collections.abc import Callable
 
 from app.cache.cache_service import CacheService
 from app.logging.logger import get_logger
@@ -54,9 +56,11 @@ class CachedQueryService:
         self,
         routed_service: RoutedQueryService,
         cache_service: CacheService,
+        revision: Callable[[str], str] | None = None,
     ) -> None:
         self._routed = routed_service
         self._cache = cache_service
+        self._revision = revision
 
     def query(
         self,
@@ -82,7 +86,11 @@ class CachedQueryService:
         # ------------------------------------------------------------------
         # Step 1: Cache lookup
         # ------------------------------------------------------------------
-        cached = self._cache.get(user_id, query_text) if top_k is None else None
+        # Capture once before retrieval. A late writer cannot populate a newer revision.
+        cache_query = query_text
+        if top_k is None and self._revision is not None:
+            cache_query = f"{self._revision(user_id)}:{query_text}"
+        cached = self._cache.get(user_id, cache_query) if top_k is None else None
         tracker.checkpoint("cache_lookup")
 
         if cached is not None:
@@ -112,7 +120,7 @@ class CachedQueryService:
         # Step 3: Write to cache
         # ------------------------------------------------------------------
         if top_k is None:
-            self._cache.set_result(user_id, query_text, result)
+            self._cache.set_result(user_id, cache_query, result)
         tracker.checkpoint("cache_write")
 
         logger.info(

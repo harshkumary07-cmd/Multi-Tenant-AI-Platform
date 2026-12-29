@@ -25,6 +25,7 @@ Error handling:
     Callers never see chromadb-specific exceptions.
 """
 
+import hashlib
 from typing import Any
 
 from chromadb import Collection
@@ -270,6 +271,17 @@ class ChromaRepository:
     # ------------------------------------------------------------------
     # Count
     # ------------------------------------------------------------------
+
+    def document_revision(self, user_id: str) -> str:
+        """Fingerprint immutable chunk IDs. Uploads always allocate fresh document IDs."""
+        try:
+            rows = self._collection.get(where={USER_ID_FIELD: {"$eq": user_id}}, include=[])
+            ids = sorted(rows["ids"])
+            if any(not key.startswith(user_id + ":") for key in ids):
+                raise ValueError("Unexpected chunk owner")
+            return hashlib.sha256("\0".join(ids).encode()).hexdigest()
+        except Exception as exc:
+            raise VectorStoreError("Unable to verify document revision") from exc
 
     def count_documents(self, user_id: str) -> int:
         """

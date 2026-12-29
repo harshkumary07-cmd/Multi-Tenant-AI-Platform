@@ -131,10 +131,11 @@ def get_query_service() -> QueryService:
     )
 
 
-def get_routed_query_service() -> RoutedQueryService:
+def get_routed_query_service(repository: ChromaRepository | None = None) -> RoutedQueryService:
     """Return a RoutedQueryService with RouterAgent + QueryService."""
     settings = get_settings()
-    repository = get_chroma_repository()
+    if repository is None:
+        repository = get_chroma_repository()
     llm_provider = get_llm_provider()
     router = RouterAgent(repository=repository)
     query_service = QueryService(
@@ -157,8 +158,10 @@ def get_cached_query_service() -> CachedQueryService:
     Wraps RoutedQueryService with Redis caching.
     Cache failures are silent (handled inside CacheService).
     """
+    repository = get_chroma_repository()
     return CachedQueryService(
-        routed_service=get_routed_query_service(),
+        routed_service=get_routed_query_service(repository),
+        revision=repository.document_revision,
         cache_service=get_cache_service(),
     )
 
