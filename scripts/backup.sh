@@ -25,8 +25,8 @@ set -euo pipefail
 
 BACKUP_DIR="${1:-./backups}"
 TIMESTAMP=$(date +"%Y%m%d-%H%M%S")
-CHROMA_CONTAINER="ai-platform-chromadb"
-REDIS_CONTAINER="ai-platform-redis"
+CHROMA_CONTAINER=$(docker compose ps --status running -q chromadb)
+REDIS_CONTAINER=$(docker compose ps --status running -q redis)
 
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Starting backup to: $BACKUP_DIR"
 
@@ -40,7 +40,7 @@ CHROMA_ARCHIVE="$BACKUP_DIR/chroma-backup-${TIMESTAMP}.tar.gz"
 
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Backing up ChromaDB..."
 
-if docker ps --format '{{.Names}}' | grep -q "^${CHROMA_CONTAINER}$"; then
+if [[ -n "$CHROMA_CONTAINER" ]]; then
     docker exec "$CHROMA_CONTAINER" \
         tar czf - /chroma/chroma 2>/dev/null \
         > "$CHROMA_ARCHIVE"
@@ -57,7 +57,7 @@ REDIS_ARCHIVE="$BACKUP_DIR/redis-backup-${TIMESTAMP}.rdb"
 
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Backing up Redis..."
 
-if docker ps --format '{{.Names}}' | grep -q "^${REDIS_CONTAINER}$"; then
+if [[ -n "$REDIS_CONTAINER" ]]; then
     # Trigger a background save and wait for it to complete
     docker exec "$REDIS_CONTAINER" redis-cli BGSAVE > /dev/null
     sleep 2

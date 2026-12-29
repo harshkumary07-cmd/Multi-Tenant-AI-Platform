@@ -55,3 +55,8 @@ data/
 *.sqlite*
 *.db
 *.db-*
+
+# Local infrastructure archives and Redis persistence
+backups/
+*.rdb
+*.aof

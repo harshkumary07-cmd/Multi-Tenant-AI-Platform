@@ -16,9 +16,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ai-platform:latest
-    container_name: ai-platform-app
-    env_file: .env
+    env_file: ${PLATFORM_ENV_FILE:-.env}
     environment:
       # Override localhost defaults with Docker service names.
       # These take precedence over values in .env.
@@ -26,6 +24,8 @@ services:
       - CHROMA_PORT=8000
       - AUTH_DATABASE_PATH=/app/data/auth.sqlite3
       - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - APP_PORT=8000
       - APP_HOST=0.0.0.0
       # Ollama runs on the host machine, not in Docker.
       # Docker Desktop (Mac/Win): host.docker.internal resolves automatically.
@@ -36,7 +36,7 @@ services:
       # On Docker Desktop this is a no-op (already resolved natively).
       - "host.docker.internal:host-gateway"
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${PLATFORM_PORT:-8000}:8000"
     volumes:
       - uploads:/app/uploads
       - identity:/app/data
@@ -48,7 +48,7 @@ services:
     healthcheck:
       test: ["CMD", "bash", "scripts/healthcheck.sh"]
       interval: 30s
-      timeout: 5s
+      timeout: 9s
       start_period: 60s
       retries: 3
     restart: unless-stopped
@@ -60,7 +60,6 @@ services:
   # ---------------------------------------------------------------------------
   chromadb:
     image: chromadb/chroma:0.5.3
-    container_name: ai-platform-chromadb
     volumes:
       - chroma-data:/chroma/chroma
     environment:
@@ -81,7 +80,6 @@ services:
   # ---------------------------------------------------------------------------
   redis:
     image: redis:7-alpine
-    container_name: ai-platform-redis
     command: >
       redis-server
         --appendonly yes

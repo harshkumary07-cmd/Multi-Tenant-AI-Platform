@@ -33,7 +33,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Install production dependencies first (layer-cached unless requirements.txt changes).
 COPY requirements.txt .
 RUN pip install --upgrade pip && \
-    pip install -r requirements.txt
+    pip install -r requirements.txt && pip check
 
 # Pre-download the sentence-transformers model so the image is self-contained.
 # This bakes the ~80MB model into the image and eliminates cold-start latency
@@ -77,13 +77,16 @@ RUN groupadd --system appgroup && \
 RUN mkdir -p /home/appuser/.cache && \
     chown -R appuser:appgroup /home/appuser
 
-ENV HOME=/home/appuser
+ENV HOME=/home/appuser HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
 WORKDIR /app
 
 # Copy application source. Excluded by .dockerignore: .git, .env,
 # __pycache__, tests/fixtures, uploads, *.pyc, cache directories.
-COPY --chown=appuser:appgroup . .
+COPY app/ app/
+COPY scripts/ scripts/
+COPY main.py .
+RUN sed -i 's/\r$//' scripts/healthcheck.sh
 
 # Create the uploads directory the application writes to.
 RUN mkdir -p /app/uploads /app/data && chown appuser:appgroup /app/uploads /app/data && chmod 700 /app/data
@@ -95,9 +98,9 @@ USER appuser
 EXPOSE 8000
 
 # Health check using the pre-existing healthcheck script.
-# Interval: every 30s. Timeout: 5s. Start period: 60s (model init time).
+# Interval: every 30s. Timeout: 9s. Start period: 60s (model init time).
 # Retries: 3 before marking unhealthy.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=9s --start-period=60s --retries=3 \
     CMD bash scripts/healthcheck.sh
 
 # Production server: uvicorn with a single worker.
