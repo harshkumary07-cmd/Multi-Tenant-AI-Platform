@@ -1,9 +1,12 @@
 # Multi-Tenant AI Platform
 
-> A production-grade RAG (Retrieval-Augmented Generation) platform built as the
+> A multi-tenant RAG (Retrieval-Augmented Generation) platform built as the
 > capstone assignment for an Advanced AI/ML Engineering course. Multiple isolated
 > users can upload PDF and CSV documents, then query them through a natural
 > language interface powered by a smart routing agent and a configurable LLM backend.
+>
+> Verified locally with Docker Compose. Production readiness remains unverified.
+> See [runtime results and limitations](#12-local-infrastructure-and-recovery-milestone-02b).
 
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111-009688.svg)](https://fastapi.tiangolo.com)
@@ -26,7 +29,7 @@
 9. [Technology Stack](#9-technology-stack)
 10. [Project Structure](#10-project-structure)
 11. [Installation — Local Setup](#11-installation--local-setup)
-12. [Docker Setup](#12-docker-setup)
+12. [Local infrastructure and recovery](#12-local-infrastructure-and-recovery-milestone-02b)
 13. [Environment Variables](#13-environment-variables)
 14. [API Endpoints](#14-api-endpoints)
 15. [Example Use Cases](#15-example-use-cases)
@@ -216,7 +219,7 @@ graph TB
 graph LR
     subgraph Host["Host Machine"]
         subgraph DC["Docker Compose Network: ai-platform-net"]
-            A["app<br/>:8000<br/>ai-platform:latest"]
+            A["app<br/>:8000<br/>Compose project image"]
             C["chromadb<br/>:8000 internal<br/>chromadb/chroma:0.5.3"]
             R["redis<br/>:6379<br/>redis:7-alpine"]
 
@@ -594,54 +597,165 @@ curl http://localhost:8000/health
 
 ---
 
-## 12. Docker Setup
+## 12. Local infrastructure and recovery (Milestone 02B)
 
-Docker Compose starts all three services in the correct order with health checks.
-This is the recommended approach — no manual ChromaDB or Redis setup required.
+### Verified host path
 
-**Prerequisites:** Docker Desktop or Docker Engine with the Compose plugin.
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/yourusername/ai-platform.git
-cd ai-platform
-
-# 2. Create your environment file
-cp .env.example .env
-# Set LLM_API_KEY in .env (or keep LLM_PROVIDER=local for development)
-
-# 3. Initialize and provision before first startup (see section 14)
-# Then start all services
-docker compose up
-
-# The first run downloads images and builds the app image (~2-3 minutes).
-# Watch for: "platform starting" and "chromadb ready" in the logs.
-
-# 4. Verify
-curl http://localhost:8000/health
-```
-
-### Useful Docker commands
+Run from the repository root with the development requirements installed, cached
+all-MiniLM-L6-v2, Ollama on loopback with tinyllama:latest installed, and a
+**dedicated** local Redis. Do not target shared infrastructure. Example for a
+separate Linux/WSL terminal with redis-server installed and an unused port:
 
 ```bash
-# Start in background
-docker compose up -d
-
-# Follow application logs only
-docker compose logs -f app
-
-# Rebuild after code changes
-docker compose build app && docker compose up app
-
-# Start only infrastructure (use local Python for the app)
-docker compose up chromadb redis -d
-
-# Stop all services (data persists in named volumes)
-docker compose down
-
-# Stop and DELETE all data
-docker compose down -v
+work=$(mktemp -d)
+redis-server --bind 127.0.0.1 --port 16382 --dir "$work" --appendonly yes --appendfsync everysec
 ```
+
+In the project environment run `python -m scripts.verify_runtime --redis-port 16382`.
+Stop only that foreground test Redis with Ctrl+C when finished. The probe starts real
+loopback Uvicorn and persistent Chroma processes, provisions two random-password
+accounts via AuthService and uses a disposable SQLite file. It changes one test role
+and expires one session directly in that file. It restarts its own processes and
+checks retrieval, cache hits, credential denial, service errors and recovery.
+Read the answer checks separately. Correct source ownership does not guarantee
+a correct answer. The probe does not restart Redis or stop Ollama.
+
+### Verified Docker procedure
+
+Use Docker Desktop Linux containers, a cached TinyLlama model in host Ollama
+and the project Python environment for the external verification driver.
+Review existing restart policies before starting Docker Desktop. On Windows check
+`wsl --list --verbose`, run `docker desktop start`, wait for the Linux engine and
+confirm `docker version` shows a server and `docker context show` reports
+`desktop-linux`. If the engine pipe is missing, check Desktop's WSL 2 engine
+setting and diagnostics. Preserve existing volumes.
+
+Use a new project and an unused API port. Example in PowerShell from the repository root:
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = "rag02b" + [guid]::NewGuid().ToString("N").Substring(0,8)
+$env:PLATFORM_PORT = "18082"
+$env:PLATFORM_ENV_FILE = Join-Path $env:TEMP "$env:COMPOSE_PROJECT_NAME.env"
+@(
+ "APP_ENV=development", "AUTH_REGISTRATION_ENABLED=false",
+ "LLM_PROVIDER=ollama", "LLM_MODEL_NAME=tinyllama:latest",
+ "LLM_TIMEOUT_SECONDS=100", "LOG_LEVEL=INFO", "OMP_NUM_THREADS=2",
+ "AUTH_SESSION_TTL_SECONDS=3600", "AUTH_IDLE_TIMEOUT_SECONDS=1800"
+) | Set-Content -Encoding ascii $env:PLATFORM_ENV_FILE
+$env:COMPOSE_ENV_FILES = $env:PLATFORM_ENV_FILE
+docker compose config --quiet
+docker compose build --no-cache app
+docker compose up -d --wait --wait-timeout 240
+docker compose ps
+docker compose exec app id
+docker compose exec app sh -c 'test -w /app/data && test -w /app/uploads && test -r /home/appuser/.cache/huggingface'
+docker compose exec redis redis-cli ping
+docker compose exec app bash scripts/healthcheck.sh
+docker compose exec app python -c "import httpx; print(httpx.get('http://host.docker.internal:11434/api/tags',timeout=5).status_code)"
+Invoke-RestMethod http://127.0.0.1:18082/health
+python -m scripts.verify_runtime --compose
+docker compose ps
+```
+
+Stop at any failing command. Use the same project name, environment and port for
+subsequent commands. The API binds to loopback. Redis and Chroma have no host
+publish rules. The container probe checks liveness, identity reads, Chroma heartbeat
+and Redis PING. Test model generation separately. Docker's gateway may not reach
+a host service restricted to loopback. Do not open Ollama to public interfaces.
+The image uses its baked MiniLM cache offline. A different embedding model requires
+a matching cache in the image.
+
+Run this only on a dedicated disposable project. Development initializes SQLite on
+first startup. The probe provisions synthetic users through AuthService in the app
+container, expires a test session and changes one membership to viewer. It stops
+and starts test Redis and Chroma individually, then restarts the stack. Test accounts
+and documents remain in the project volumes. The probe never stops host Ollama.
+Run `docker compose stats --no-stream` in the same project to sample resource usage.
+Finish with `docker compose stop` and retain the project name and environment file
+for reuse. For manual provisioning see section 14. The Compose backup helper does
+not back up SQLite. Verify a consistent backup and restore before production.
+
+### Observed Docker results
+
+Windows, i7-13650HX, Docker Desktop Linux 29.10.2, 7.567 GiB Docker memory,
+Python 3.11.18, Redis 7.4.9 with AOF, Chroma 0.5.3, SQLite, CPU MiniLM (384
+dimensions, two OpenMP threads) and host Ollama tinyllama:latest. No test doubles.
+The clean build and in-image pip check passed with openai 1.30.0. A subsequent
+incremental build included the updated driver. UID 999 could write data and uploads
+and read the offline model. The identity file was mode 0600 before and after restart.
+
+Two short synthetic CSV radio manuals used different channels. First uploads took
+304.7 and 28.8 ms including 18 and 8 ms embedding. With TinyLlama initially
+unloaded, the first two uncached requests took 3420.3 and 172.6 ms (query
+embedding 7/8 ms, vector retrieval 17/6 ms, provider 3373/140 ms). Both answers
+contained the expected number and excluded the other tenant's number. Nearest-rank
+p50/p95 for 20 hits at concurrency two were 11.6/20.1 ms. A separate synthetic
+tenant with one similar CSV, one warm-up and 20 sequential distinct numbered
+queries had miss p50/p95 225.3/485.4 ms. All 20 cited its file, 19 contained the
+expected number. These small samples do not establish throughput or accuracy.
+
+Eight Docker stats snapshots during the probe showed sampled maximum CPU and
+memory of 54.55% and 1.096 GiB for the app, 10.73% and 105.2 MiB for Chroma,
+and 3.35% and 9.871 MiB for Redis. These exclude host Ollama and may miss peaks.
+Redis loss increased an upload to 4011.6 ms (3984 ms invalidation). After recovery
+only the changed tenant missed. Chroma loss produced 503 and the same app
+recovered. Sessions, revocation, roles, cached entries and both tenants' document
+sources survived controlled restarts. Fresh misses took 313.9 and 261.1 ms.
+Power-loss durability, backup restoration and production load remain unverified.
+
+### Observed host results
+
+Windows, i7-13650HX, 15.6 GiB usable RAM, Python 3.12.10, MiniLM on CPU with
+OMP_NUM_THREADS=2, Chroma 0.5.3 over HTTP, WSL Redis 8.0.5 with AOF, SQLite
+and TinyLlama via Ollama. No doubles in this measurement. Compose specifies
+Redis 7, so these results do not establish image parity. Two short synthetic CSV
+manuals shared terminology and differed in their numeric emergency channels.
+
+Before the cache revision change, in one warm-model run, sequential first uploads took 388.6 and 45.6 ms, including
+16 ms each for embedding. First uncached API calls took 528.2 and 531.6 ms
+(query embedding 16/16 ms, retrieval 16/0 ms, generation 483/500 ms).
+Stage counters are coarse integer milliseconds. Zero means below measured
+resolution. Twenty cached calls at concurrency two had nearest-rank p50 13.8 ms
+and p95 35.0 ms. A separate first model request took 53.942 s, exceeding the
+default 30 s timeout. The probe uses 100 s. These small samples are unrelated
+to the offline fake-cache latency baseline.
+
+Both answers contained the expected number and excluded the other tenant's.
+The missing fuel budget elicited irrelevant text. After process restarts, both
+tenants retained their own sources. A separate controlled Redis restart verified
+AOF reload, uncached service during downtime and reconnection. Chroma loss
+returned 503 and an unreachable Ollama endpoint returned 502. Failures during
+cache invalidation were reproduced in a regression test. The authenticated API now
+hashes the sorted tenant chunk IDs before looking up a default query. A query writes
+only under the revision observed at its start. This relies on immutable chunks and
+fresh IDs for uploads. The ID read adds work proportional to tenant size even on
+a hit. It provides no transactional snapshot for an in-flight read during ingestion.
+Old keys expire naturally if deletion fails.
+
+A focused host test uploaded another CSV while the dedicated Redis was stopped.
+After AOF recovery both original keys still existed. Only the changed tenant missed,
+then hit on repeat. The other tenant retained a hit. The two initial misses measured
+553.5 and 632.8 ms.
+
+A separate direct Ollama check started with no resident models. TinyLlama took
+1970.8 ms (1759.76 ms loading), then 204.2 and 216.1 ms warm. Only the first of
+these three short, 24-token-capped replies included the expected channel. These
+were direct model requests, separate from the authenticated retrieval tests.
+Ollama connection timeout is at most five seconds. LLM_TIMEOUT_SECONDS controls
+the HTTP read inactivity timeout (30 by default, 100 in this example). It is not
+an overall API deadline. No automatic model warm-up or generation retry is used.
+
+Authenticated uploads require a known body length with up to 64 KiB multipart
+overhead above MAX_UPLOAD_SIZE_MB. The API rejects chunked multipart uploads and verifies the ASGI stream length
+before forwarding each chunk to the parser. HTTP framing is also enforced by the
+server. This does not cap total concurrent memory, temporary disk or parser expansion.
+Worker threads keep blocking calls off the event loop. Large files and extracted
+text still consume memory. UPLOAD_TIMEOUT_SECONDS is not a hard cancellation
+deadline. Chroma 0.5.3 performs two unbounded
+tenant/database requests in its constructor. Verified subsequent HTTP calls used
+three-second connect and 30-second read timeouts. Same-client recovery passed. Before public
+deployment validate resource limits, trusted ingress, TLS, safe logs, persistent
+storage permissions, contention, backups, provider timeouts and recovery under load.
 
 ### Port mapping
 
