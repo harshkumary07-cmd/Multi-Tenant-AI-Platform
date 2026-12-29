@@ -433,7 +433,7 @@ class OllamaProvider(LLMProvider):
                     "messages": messages,
                     "stream": False,
                 },
-                timeout=float(self.timeout_seconds),
+                timeout=httpx.Timeout(float(self.timeout_seconds), connect=min(5, self.timeout_seconds)),
             )
             response.raise_for_status()
             data = response.json()
@@ -458,12 +458,17 @@ class OllamaProvider(LLMProvider):
         latency_ms = int((time.monotonic() - start) * 1000)
 
         # /api/chat response: {"message": {"role": "assistant", "content": "..."}}
+        if not isinstance(data, dict) or not isinstance(data.get("message", {}), dict):
+            raise LLMProviderError("Invalid Ollama response.")
         message_obj = data.get("message", {})
         content = message_obj.get("content", "")
 
         if not content:
             # Fallback: some Ollama versions use "response" key
             content = data.get("response", "")
+
+        if not isinstance(content, str) or not content.strip():
+            raise LLMProviderError("Ollama returned no generated text.")
 
         # Ollama reports token counts in eval_count / prompt_eval_count
         prompt_tokens = data.get("prompt_eval_count", estimate_prompt_tokens(messages))
@@ -525,7 +530,6 @@ def create_llm_provider(
                 "event": "LLM_PROVIDER_CREATED",
                 "provider": provider_name,
                 "model": model_name,
-                "ollama_base_url": ollama_base_url,
             },
         )
         return OllamaProvider(

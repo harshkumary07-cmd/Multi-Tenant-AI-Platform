@@ -17,8 +17,11 @@ Architecture:
 
 from __future__ import annotations
 
+from typing import Any
+
 import chromadb
 import chromadb.api
+from requests.adapters import HTTPAdapter
 
 from app.config.settings import Settings
 from app.logging.logger import get_logger
@@ -29,6 +32,15 @@ logger = get_logger(__name__)
 
 # chromadb.HttpClient() returns a chromadb.api.ClientAPI instance.
 _client: chromadb.api.ClientAPI | None = None
+
+
+class _ChromaAdapter(HTTPAdapter):
+    """Chroma 0.5.3 otherwise waits indefinitely on its requests session."""
+
+    def send(self, request: Any, **kwargs: Any) -> Any:
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = (3, 30)
+        return super().send(request, **kwargs)
 
 
 def get_chroma_client() -> chromadb.api.ClientAPI:
@@ -140,18 +152,18 @@ def initialise_chroma(settings: Settings) -> chromadb.Collection:
             f"({settings.CHROMA_HOST}:{settings.CHROMA_PORT}): {exc}"
         ) from exc
 
-    check_chroma_health(_client)
-
-    logger.info(
-        "chromadb connected",
-        extra={
-            "event": "CHROMA_CONNECTED",
-            "host": settings.CHROMA_HOST,
-            "port": settings.CHROMA_PORT,
-        },
-    )
-
-    return get_or_create_collection(_client, settings.CHROMA_COLLECTION_NAME)
+    # Chroma 0.5.3 validates tenant/database during construction before this hook.
+    # Its public HTTP client offers no transport timeout or session close option.
+    try:
+        session = _client._server._session
+        for scheme in ("http://", "https://"):
+            session.get_adapter(scheme).close()
+            session.mount(scheme, _ChromaAdapter())
+        check_chroma_health(_client)
+        return get_or_create_collection(_client, settings.CHROMA_COLLECTION_NAME)
+    except Exception:
+        close_chroma_client()
+        raise
 
 
 def close_chroma_client() -> None:
@@ -164,9 +176,9 @@ def close_chroma_client() -> None:
     global _client
     if _client is not None:
         try:
-            _client._client.close()
+            _client._server._session.close()
         except Exception:
-            pass
+            logger.warning("Chroma HTTP session cleanup failed")
         _client = None
         logger.info(
             "chromadb client closed",

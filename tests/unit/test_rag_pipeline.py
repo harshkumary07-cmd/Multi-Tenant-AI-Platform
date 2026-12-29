@@ -469,6 +469,20 @@ class TestLLMProviderFactory:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("payload", [{}, {"message": None}, {"message": {"content": "  "}}, []])
+def test_ollama_rejects_malformed_generation(payload):
+    from app.services.llm_service import OllamaProvider
+
+    with patch("app.services.llm_service.httpx.post") as post:
+        post.return_value.json.return_value = payload
+        with pytest.raises(LLMProviderError):
+            OllamaProvider("tinyllama", "", 10).generate([])
+        post.assert_called_once()
+        timeout = post.call_args.kwargs["timeout"]
+        assert timeout.read == timeout.write == timeout.pool == 10
+        assert timeout.connect == 5
+
+
 class TestLocalProvider:
 
     def test_generate_returns_llm_response(self) -> None:
