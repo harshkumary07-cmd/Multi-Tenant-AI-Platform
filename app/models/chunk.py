@@ -54,6 +54,7 @@ class Chunk:
     chunk_index: int
     text: str
     embedding: list[float] = field(default_factory=list)
+    provenance: dict[str, str | int | float] = field(default_factory=dict)
 
     def has_embedding(self) -> bool:
         """
@@ -95,6 +96,8 @@ class ChunkResult:
     chunk_index: int
     text: str
     score: float
+    page_number: int | None = None
+    element_kind: str | None = None
 
     def is_above_threshold(self, threshold: float) -> bool:
         """

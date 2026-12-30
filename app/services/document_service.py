@@ -10,7 +10,7 @@ HTTP 201 response. The service never touches HTTP directly.
 
 Pipeline stages:
     1. validate_upload()   -- file size, declared type, magic bytes
-    2. parse()             -- extract text via PDF or CSV parser
+    2. parse()             -- extract text via document parsers
     3. chunk_text()        -- split text into Chunk objects
     4. embed_chunks()      -- attach embedding vectors to chunks
     5. repository.add_chunks() -- write to ChromaDB in batches
@@ -33,12 +33,20 @@ Dependency injection:
     without needing a running ChromaDB instance.
 """
 
+import csv
+import hashlib
+import io
+import json
+import threading
 import uuid
+from datetime import UTC, datetime
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Literal
 
 from app.config.settings import Settings
 from app.logging.logger import get_logger
 from app.logging.timing import LatencyTracker
+from app.models.chunk import Chunk
 from app.models.document import DocumentRecord
 from app.models.exceptions import (
     CorruptFileError,
@@ -47,18 +55,21 @@ from app.models.exceptions import (
     InvalidFileTypeError,
 )
 from app.rag.parsers.csv_parser import parse_csv
-from app.rag.parsers.pdf_parser import parse_pdf
+from app.rag.parsers.pdf_parser import Extraction, parse_pdf
 from app.repositories.chroma_repository import ChromaRepository
 from app.services.auth_service import AuthService
 from app.services.chunking_service import chunk_text
 from app.services.embedding_service import embed_chunks
+from app.vectorstore.tenant import build_chunk_id
 
 if TYPE_CHECKING:
     from app.cache.cache_service import CacheService
 
 logger = get_logger(__name__)
 
-ALLOWED_TYPES: frozenset[str] = frozenset({"pdf", "csv"})
+ALLOWED_TYPES: frozenset[str] = frozenset({"pdf", "csv", "png", "jpeg"})
+_LOCKS = [threading.Lock() for _ in range(64)]
+_WORK = threading.BoundedSemaphore(2)
 
 # PDF magic bytes used for secondary validation
 _PDF_MAGIC = b"%PDF-"
@@ -74,7 +85,7 @@ def validate_upload(
     filename: str,
     declared_type: str,
     max_size_mb: int,
-) -> Literal["pdf", "csv"]:
+) -> Literal["pdf", "csv", "png", "jpeg"]:
     """
     Validate an uploaded file before parsing begins.
 
@@ -84,15 +95,15 @@ def validate_upload(
     Args:
         file_bytes:    Raw file bytes.
         filename:      Original filename.
-        declared_type: Type declared in the form field ("pdf" or "csv").
+        declared_type: Type declared in the form field (PDF, CSV, PNG or JPEG).
         max_size_mb:   Maximum allowed file size in megabytes.
 
     Returns:
-        Literal["pdf", "csv"]: The validated file type.
+        Literal["pdf", "csv","png","jpeg"]: The validated file type.
 
     Raises:
         FileTooLargeError:    If file_bytes exceeds max_size_mb.
-        InvalidFileTypeError: If declared_type is not "pdf" or "csv",
+        InvalidFileTypeError: If declared_type is unsupported,
                               or if the file's magic bytes contradict
                               the declared type.
     """
@@ -106,22 +117,31 @@ def validate_upload(
         )
 
     # Type check
+    if not file_bytes:
+        raise EmptyDocumentError("Empty upload")
+    if (
+        not filename
+        or filename in {".", ".."}
+        or len(filename) > 255
+        or PureWindowsPath(filename).name != filename
+        or ":" in filename
+        or any(ord(c) < 32 for c in filename)
+    ):
+        raise InvalidFileTypeError("Unsafe filename")
     declared_lower = declared_type.lower()
+    if declared_lower == "jpg":
+        declared_lower = "jpeg"
     if declared_lower not in ALLOWED_TYPES:
-        raise InvalidFileTypeError(
-            f"File type '{declared_type}' is not supported. "
-            "Accepted types: pdf, csv."
-        )
-
-    # Magic bytes check for PDFs
-    # CSVs are text files with no universal magic bytes -- skip magic check
-    if declared_lower == "pdf" and not file_bytes.startswith(_PDF_MAGIC):
-        raise InvalidFileTypeError(
-            f"'{filename}' was declared as PDF but does not begin with the "
-            "PDF magic bytes ('%PDF-'). "
-            "Ensure the file is a valid PDF and that the declared type is correct."
-        )
-
+        raise InvalidFileTypeError("File type not supported. Accepted types: pdf, csv, png, jpeg.")
+    ext = PureWindowsPath(filename).suffix.lower()
+    if ext and ext != "." + declared_lower and not (declared_lower == "jpeg" and ext == ".jpg"):
+        raise InvalidFileTypeError("Mismatched extension")
+    signatures = {"pdf": _PDF_MAGIC, "png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff"}
+    detected = next((k for k, v in signatures.items() if file_bytes.startswith(v)), "csv")
+    if detected != declared_lower or (
+        detected == "csv" and file_bytes.startswith((b"PK\x03\x04", b"GIF8", b"MZ\x90"))
+    ):
+        raise InvalidFileTypeError("File magic bytes mismatch")
     return declared_lower  # type: ignore[return-value]
 
 
@@ -178,7 +198,7 @@ class DocumentService:
             user_id:       Tenant identifier.
             file_bytes:    Raw bytes of the uploaded file.
             filename:      Original filename.
-            declared_type: File type declared by the client ("pdf" or "csv").
+            declared_type: File type declared by the client (PDF, CSV, PNG or JPEG).
 
         Returns:
             DocumentRecord: Completed ingestion result with doc_id and
@@ -192,6 +212,25 @@ class DocumentService:
             EmbeddingFailedError: Embedding model raised an error.
             VectorStoreError:     ChromaDB write failed.
         """
+        file_type = validate_upload(
+            file_bytes, filename, declared_type, self._settings.MAX_UPLOAD_SIZE_MB
+        )
+        fingerprint = hashlib.sha256(file_bytes).hexdigest()
+        stripe = hash((user_id, fingerprint)) % len(_LOCKS)
+        with _LOCKS[stripe], _WORK:
+            existing = self._repository.find_duplicate(user_id, fingerprint)
+            if isinstance(existing, DocumentRecord):
+                return existing
+            return self._store(user_id, file_bytes, filename, file_type, fingerprint)
+
+    def _store(
+        self,
+        user_id: str,
+        file_bytes: bytes,
+        filename: str,
+        file_type: Literal["pdf", "csv", "png", "jpeg"],
+        fingerprint: str,
+    ) -> DocumentRecord:
         tracker = LatencyTracker()
         doc_id = _generate_doc_id()
         writes_started = False
@@ -202,9 +241,7 @@ class DocumentService:
                 "event": "INGESTION_START",
                 "user_id": user_id,
                 "doc_id": doc_id,
-                "source_file": filename,
                 "file_size_bytes": len(file_bytes),
-                "declared_type": declared_type,
             },
         )
 
@@ -212,34 +249,91 @@ class DocumentService:
             # ----------------------------------------------------------
             # Stage 1: Validate
             # ----------------------------------------------------------
-            file_type = validate_upload(
-                file_bytes=file_bytes,
-                filename=filename,
-                declared_type=declared_type,
-                max_size_mb=self._settings.MAX_UPLOAD_SIZE_MB,
-            )
             tracker.checkpoint("validate")
 
             # ----------------------------------------------------------
             # Stage 2: Parse
             # ----------------------------------------------------------
-            if file_type == "pdf":
-                text = parse_pdf(file_bytes, filename)
+            units: list[tuple[str, dict[str, str | int | float]]] = []
+            warnings: list[str] = []
+            page_count = 1
+            limits = self._settings if isinstance(self._settings, Settings) else Settings()
+            if file_type == "csv":
+                if len(file_bytes) > limits.MAX_EXTRACTED_CHARS * 4:
+                    raise FileTooLargeError("CSV byte limit exceeded")
+                try:
+                    count = 0
+                    width = 0
+                    for row in csv.reader(io.StringIO(file_bytes.decode("latin-1"), newline="")):
+                        if not row:
+                            continue
+                        width = width or len(row)
+                        if len(row) > width:
+                            raise CorruptFileError("CSV row exceeds header width")
+                        count += width
+                        if count > limits.MAX_TABLE_CELLS:
+                            raise FileTooLargeError("CSV cell budget exceeded")
+                except csv.Error:
+                    raise CorruptFileError("Invalid CSV") from None
+                value = parse_csv(file_bytes, filename, limits.MAX_EXTRACTED_CHARS)
+                if len(value) > limits.MAX_EXTRACTED_CHARS:
+                    raise FileTooLargeError("Text budget exceeded")
+                units.append((value, {"page_number": 1, "element_kind": "rows", "method": "csv"}))
             else:
-                text = parse_csv(file_bytes, filename)
+                parsed = parse_pdf(file_bytes, filename, limits, file_type)
+                if isinstance(parsed, Extraction):
+                    warnings = parsed.warnings
+                    page_count = len(parsed.pages)
+                    for page in parsed.pages:
+                        for index, e in enumerate(page.elements):
+                            meta: dict[str, str | int | float] = {
+                                "page_number": page.number,
+                                "element_index": index,
+                                "element_kind": e.kind,
+                                "method": page.method,
+                            }
+                            if page.confidence is not None:
+                                meta["ocr_mean_confidence"] = page.confidence
+                            if e.box:
+                                meta["bbox"] = json.dumps(e.box)
+                            if e.rows:
+                                meta["table_rows"] = len(e.rows)
+                            units.append((e.text, meta))
+                else:
+                    units.append((parsed, {"page_number": 1, "method": "native"}))
             tracker.checkpoint("parse")
-
-            # ----------------------------------------------------------
-            # Stage 3: Chunk
-            # ----------------------------------------------------------
-            chunks = chunk_text(
-                text=text,
-                doc_id=doc_id,
-                user_id=user_id,
-                source=filename,
-                chunk_size=self._settings.CHUNK_SIZE_TOKENS,
-                chunk_overlap=self._settings.CHUNK_OVERLAP_TOKENS,
-            )
+            chunks: list[Chunk] = []
+            for text, metadata in units:
+                for chunk in chunk_text(
+                    text,
+                    doc_id,
+                    user_id,
+                    filename,
+                    self._settings.CHUNK_SIZE_TOKENS,
+                    self._settings.CHUNK_OVERLAP_TOKENS,
+                    min_length=1,
+                ):
+                    chunk.chunk_index = len(chunks)
+                    chunk.chunk_id = build_chunk_id(doc_id, len(chunks))
+                    chunk.provenance = metadata.copy()
+                    chunks.append(chunk)
+                    if len(chunks) > 4096:
+                        raise FileTooLargeError("Chunk budget exceeded")
+            if not chunks:
+                raise EmptyDocumentError("No usable chunks")
+            uploaded = datetime.now(UTC)
+            for chunk in chunks:
+                chunk.provenance.update(
+                    {
+                        "fingerprint": fingerprint,
+                        "file_type": file_type,
+                        "parser": "adaptive-v1",
+                        "page_count": page_count,
+                        "total_chunks": len(chunks),
+                        "warnings": json.dumps(warnings),
+                        "uploaded_at": uploaded.isoformat(),
+                    }
+                )
             tracker.checkpoint("chunk")
 
             # ----------------------------------------------------------
@@ -291,7 +385,6 @@ class DocumentService:
                         "event": "INGESTION_CLEANUP",
                         "user_id": user_id,
                         "doc_id": doc_id,
-                        "source_file": filename,
                     },
                 )
                 try:
@@ -323,7 +416,6 @@ class DocumentService:
                 "event": "INGESTION_COMPLETE",
                 "user_id": user_id,
                 "doc_id": doc_id,
-                "source_file": filename,
                 "file_type": file_type,
                 "chunks_stored": chunks_stored,
                 **tracker.to_log_fields(),
@@ -336,4 +428,7 @@ class DocumentService:
             filename=filename,
             file_type=file_type,
             chunks_stored=chunks_stored,
+            page_count=page_count,
+            warnings=warnings,
+            uploaded_at=uploaded,
         )

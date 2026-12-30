@@ -10,7 +10,7 @@ an internal domain object. The pydantic response schema (Module 9) is
 built from this dataclass.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -27,7 +27,7 @@ class DocumentRecord:
         doc_id:           Unique document identifier. Format: "doc_<8hex>".
         user_id:          Tenant identifier.
         filename:         Original uploaded filename.
-        file_type:        "pdf" or "csv".
+        file_type:        Validated document type.
         chunks_stored:    Number of chunks written to ChromaDB.
         status:           Always "complete" for a successful ingestion.
                           "failed" is represented by a raised exception,
@@ -38,10 +38,14 @@ class DocumentRecord:
     doc_id: str
     user_id: str
     filename: str
-    file_type: Literal["pdf", "csv"]
+    file_type: Literal["pdf", "csv", "png", "jpeg"]
     chunks_stored: int
     status: Literal["complete"] = "complete"
     uploaded_at: datetime = None  # type: ignore[assignment]
+
+    duplicate: bool = False
+    page_count: int = 1
+    warnings: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.uploaded_at is None:

@@ -1,7 +1,7 @@
 """
 Document upload route.
 
-POST /upload-doc -- upload a PDF or CSV document for ingestion.
+POST /upload-doc -- upload a PDF, CSV, PNG or JPEG document for ingestion.
 
 Synchronous: the full pipeline (parse → chunk → embed → store → cache invalidate)
 completes before 201 is returned. A 201 means the document is immediately queryable.
@@ -34,14 +34,14 @@ router = APIRouter()
     status_code=201,
     summary="Upload a document for ingestion",
     description=(
-        "Accepts PDF or CSV. Synchronous: returns 201 only after all chunks "
+        "Accepts PDF, CSV, PNG or JPEG. Synchronous: returns 201 only after all chunks "
         "are confirmed stored in ChromaDB. Cache is invalidated automatically."
     ),
 )
 async def upload_document(
     request: Request,
-    file: UploadFile = File(..., description="PDF or CSV file to ingest."),  # noqa: B008
-    file_type: str = Form(..., description="Declared file type: 'pdf' or 'csv'."),
+    file: UploadFile = File(..., description="PDF, CSV, PNG or JPEG file to ingest."),  # noqa: B008
+    file_type: str = Form(..., description="Declared file type: pdf, csv, png or jpeg."),
     user_id: str = Depends(get_current_user_id),
     service: DocumentService = Depends(get_document_service),  # noqa: B008
 ) -> UploadResponse:
@@ -64,8 +64,6 @@ async def upload_document(
         extra={
             "event": "UPLOAD_REQUEST",
             "user_id": user_id,
-            "source_file": filename,
-            "declared_type": file_type,
             "size_bytes": len(file_bytes),
         },
     )
@@ -85,5 +83,9 @@ async def upload_document(
         file_type=record.file_type,
         chunks_stored=record.chunks_stored,
         status="complete",
+        duplicate=record.duplicate,
+        page_count=record.page_count,
+        warnings=record.warnings,
+        extraction_status="partial" if record.warnings else "complete",
         upload_timestamp=record.uploaded_at,
     )

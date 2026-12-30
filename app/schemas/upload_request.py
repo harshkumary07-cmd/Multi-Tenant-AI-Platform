@@ -20,8 +20,8 @@ class UploadRequest(BaseModel):
     not part of this schema.
 
     Attributes:
-        file_type:   Declared type of the upload. Must be "pdf" or "csv".
-                     Validated against the file's magic bytes and MIME type
+        file_type:   Declared type of the upload. Must be PDF, CSV, PNG or JPEG.
+                     Validated against the file's signature and extension
                      in DocumentService before parsing begins.
         description: Optional human-readable description. Stored in document
                      metadata. Sanitised (HTML stripped) before storage.
@@ -29,7 +29,7 @@ class UploadRequest(BaseModel):
                      alphanumeric plus hyphens. Maximum 10 tags.
     """
 
-    file_type: Literal["pdf", "csv"] = Field(
+    file_type: Literal["pdf", "csv", "png", "jpeg"] = Field(
         description="Declared file type. Must match the uploaded file's actual type.",
     )
     description: Annotated[str, Field(max_length=500)] = Field(

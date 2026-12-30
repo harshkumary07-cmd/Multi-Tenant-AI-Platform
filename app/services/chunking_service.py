@@ -47,6 +47,7 @@ def chunk_text(
     source: str,
     chunk_size: int,
     chunk_overlap: int,
+    min_length: int = MIN_CHUNK_LENGTH,
 ) -> list[Chunk]:
     """
     Split text into overlapping Chunk objects.
@@ -99,7 +100,7 @@ def chunk_text(
 
     for _, chunk_text_str in enumerate(raw_chunks):
         stripped = chunk_text_str.strip()
-        if len(stripped) < MIN_CHUNK_LENGTH:
+        if len(stripped) < min_length:
             discarded += 1
             continue
 
@@ -119,7 +120,6 @@ def chunk_text(
         extra={
             "doc_id": doc_id,
             "user_id": user_id,
-            "source": source,
             "raw_chunks": len(raw_chunks),
             "usable_chunks": len(chunks),
             "discarded_chunks": discarded,

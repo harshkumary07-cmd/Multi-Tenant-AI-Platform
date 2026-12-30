@@ -26,12 +26,15 @@ Error handling:
 """
 
 import hashlib
+import json
+from datetime import datetime
 from typing import Any
 
 from chromadb import Collection
 
 from app.logging.logger import get_logger
 from app.models.chunk import Chunk, ChunkResult
+from app.models.document import DocumentRecord
 from app.models.exceptions import VectorStoreError
 from app.vectorstore.tenant import (
     CHUNK_INDEX_FIELD,
@@ -105,21 +108,22 @@ class ChromaRepository:
                     embeddings=[c.embedding for c in batch],  # type: ignore[arg-type]
                     documents=[c.text for c in batch],
                     metadatas=[  # type: ignore[arg-type]
-                        build_chunk_metadata(
-                            user_id=user_id,
-                            doc_id=doc_id,
-                            chunk_index=c.chunk_index,
-                            source=c.source,
-                        )
+                        {
+                            **c.provenance,
+                            **build_chunk_metadata(
+                                user_id=user_id,
+                                doc_id=doc_id,
+                                chunk_index=c.chunk_index,
+                                source=c.source,
+                            ),
+                        }
                         for c in batch
                     ],
                 )
                 stored += len(batch)
 
         except Exception as exc:
-            raise VectorStoreError(
-                f"Failed to store chunks for doc_id='{doc_id}': {exc}"
-            ) from exc
+            raise VectorStoreError(f"Failed to store chunks for doc_id='{doc_id}': {exc}") from exc
 
         logger.info(
             "chunks stored",
@@ -195,6 +199,10 @@ class ChromaRepository:
                     chunk_index=int(metadata.get(CHUNK_INDEX_FIELD, 0)),
                     text=str(text),
                     score=score,
+                    page_number=int(metadata["page_number"]) if "page_number" in metadata else None,
+                    element_kind=str(metadata["element_kind"])
+                    if "element_kind" in metadata
+                    else None,
                 )
             )
 
@@ -248,7 +256,9 @@ class ChromaRepository:
 
             self._collection.delete(
                 ids=chunk_ids,
-                where={"$and": [{USER_ID_FIELD: {"$eq": user_id}}, {DOC_ID_FIELD: {"$eq": doc_id}}]},
+                where={
+                    "$and": [{USER_ID_FIELD: {"$eq": user_id}}, {DOC_ID_FIELD: {"$eq": doc_id}}]
+                },
             )
             count = len(chunk_ids)
 
@@ -271,6 +281,43 @@ class ChromaRepository:
     # ------------------------------------------------------------------
     # Count
     # ------------------------------------------------------------------
+
+    def find_duplicate(self, user_id: str, fingerprint: str) -> DocumentRecord | None:
+        """A complete set under this tenant is required, even after interrupted writes."""
+        try:
+            raw = self._collection.get(
+                where={
+                    "$and": [
+                        {USER_ID_FIELD: {"$eq": user_id}},
+                        {"fingerprint": {"$eq": fingerprint}},
+                    ]
+                },
+                include=["metadatas"],
+            )
+            groups: dict[str, list[dict[str, Any]]] = {}
+            for meta in raw["metadatas"] or []:
+                if meta.get(USER_ID_FIELD) != user_id or meta.get("fingerprint") != fingerprint:
+                    raise ValueError("Unexpected owner")
+                groups.setdefault(str(meta[DOC_ID_FIELD]), []).append(meta)
+            for doc_id, group in groups.items():
+                item = group[0]
+                if len(group) == item["total_chunks"] and {
+                    m[CHUNK_INDEX_FIELD] for m in group
+                } == set(range(len(group))):
+                    return DocumentRecord(
+                        doc_id,
+                        user_id,
+                        item[SOURCE_FIELD],
+                        item["file_type"],
+                        len(group),
+                        duplicate=True,
+                        page_count=int(item["page_count"]),
+                        warnings=json.loads(item["warnings"]),
+                        uploaded_at=datetime.fromisoformat(item["uploaded_at"]),
+                    )
+            return None
+        except Exception as exc:
+            raise VectorStoreError("Duplicate lookup failed") from exc
 
     def document_revision(self, user_id: str) -> str:
         """Fingerprint immutable chunk IDs. Uploads always allocate fresh document IDs."""
