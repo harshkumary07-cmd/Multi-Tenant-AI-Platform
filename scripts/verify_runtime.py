@@ -43,10 +43,10 @@ def compose(*args, payload=None):
     return result.stdout.strip()
 
 
-def verify_stack():
+def verify_stack(prefix="rag02b"):
     project = os.environ.get("COMPOSE_PROJECT_NAME", "")
-    if not re.fullmatch(r"rag02b[a-z0-9]{4,32}", project):
-        raise ValueError("Set a dedicated rag02b test project")
+    if not re.fullmatch(prefix + r"[a-z0-9]{4,32}", project):
+        raise ValueError("Set a dedicated test project for this verification mode")
     config = json.loads(compose("config", "--format", "json"))
     assert config["name"] == project
     services = config["services"]
@@ -213,10 +213,13 @@ uvicorn.run(FastAPI(Settings(is_persistent=True,persist_directory='store',anonym
         v = post("/query", status, headers=h, json={"query": question})
         return round(1000 * (time.perf_counter() - t), 1), v
 
+    revisions = [0, 0]
+
     def upload(i):
+        revisions[i] += 1
         t = time.perf_counter()
         label = users[i]["user_id"]
-        doc = f"manual\nThe emergency radio channel is {nums[i]} at {label} base.\n\nRoutine supplies arrive every Tuesday at the station.\n"
+        doc = f"manual\nThe emergency radio channel is {nums[i]} at {label} base.\n\nRoutine supplies arrive every Tuesday at the station. Revision {revisions[i]}.\n"
         x = post(
             "/upload-doc",
             201,
@@ -372,6 +375,101 @@ uvicorn.run(FastAPI(Settings(is_persistent=True,persist_directory='store',anonym
                     print({k: v for k, v in json.loads(line).items() if k.startswith("stage_")})
 
 
+def verify_documents():
+    """Run synthetic OCR-to-answer checks on a dedicated loopback stack."""
+    from scripts.evaluate_extraction import fixtures, image, pdf
+
+    port_number = verify_stack("rag03")
+    users = [
+        dict(user_id="radio" + secrets.token_hex(5), password=secrets.token_urlsafe(24))
+        for _ in range(2)
+    ]
+    ids = json.loads(identity("provision", users))
+    c = httpx.Client(base_url=f"http://127.0.0.1:{port_number}", timeout=120, trust_env=False)
+    h = [
+        {"Authorization": "Bearer " + c.post("/auth/login", json=u).json()["access_token"]}
+        for u in users
+    ]
+
+    def upload(i, name, data):
+        t = time.monotonic()
+        r = c.post(
+            "/upload-doc",
+            headers=h[i],
+            files={"file": (name, data)},
+            data={"file_type": name.split(".")[-1]},
+        )
+        assert r.status_code == 201, (name, r.status_code, r.json().get("error_code"))
+        x = r.json()
+        assert x["user_id"] == ids[i]["tenant_id"]
+        if name == "scan_table.pdf":
+            assert x["extraction_status"] == "partial"
+        if name == "mixed.pdf":
+            assert x["page_count"] == 2
+        print(
+            name,
+            x["page_count"],
+            x["chunks_stored"],
+            x["extraction_status"],
+            x["duplicate"],
+            round(time.monotonic() - t, 2),
+            flush=True,
+        )
+        return x
+
+    q = {
+        "query": "According to my file, what is the numeric emergency radio channel? Reply with only the number."
+    }
+    assert c.post("/query", json=q).status_code == 401
+    assert (
+        c.post("/query", json=q, headers={**h[0], "X-Tenant-Id": ids[1]["tenant_id"]}).status_code
+        == 403
+    )
+    nums = ["731", "482"]
+    for i, num in enumerate(nums):
+        data = pdf(
+            [
+                image(
+                    [
+                        (50, 700, f"The emergency radio channel is {num} at ridge base."),
+                        (50, 660, "Routine supplies arrive every Tuesday."),
+                    ]
+                )
+            ]
+        )
+        name = f"manual{i}.pdf"
+        a = upload(i, name, data)
+        for hit in [False, True]:
+            x = c.post("/query", headers=h[i], json=q)
+            assert x.status_code == 200, x.status_code
+            v = x.json()
+            print(
+                i,
+                v["cache_hit"],
+                num in v["answer"],
+                nums[1 - i] in v["answer"],
+                [s["source"] for s in v["sources"]],
+                flush=True,
+            )
+            assert (
+                num in v["answer"]
+                and v["cache_hit"] == hit
+                and nums[1 - i] not in v["answer"]
+                and {s["source"] for s in v["sources"]} == {name}
+            )
+            if not hit:
+                repeat = upload(i, "alias.pdf", data)
+                assert repeat["duplicate"] and repeat["document_id"] == a["document_id"]
+    docs = {n: d for n, d, _, _ in fixtures("dev")}
+    for n in ["native", "mixed", "bordered", "borderless", "technical", "scan_table", "image"]:
+        a = upload(0, n + (".png" if n == "image" else ".pdf"), docs[n])
+    assert upload(1, "other.png", docs["image"])["document_id"] != a["document_id"]
+    upload(0, "manual.jpeg", image([(50, 700, "Radio station 731 is available today.")], "JPEG"))
+    upload(0, "manual.csv", b"manual\nRadio channel 731 for emergencies.")
+    assert not c.post("/query", headers=h[0], json=q).json()["cache_hit"]
+    c.close()
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Verification requires Python assertions")
@@ -379,7 +477,12 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--redis-port", type=int)
     mode.add_argument("--compose", action="store_true", help="Restart isolated test services")
+    mode.add_argument("--documents", action="store_true", help="Exercise a dedicated rag03 stack")
     args = parser.parse_args()
+    if args.documents:
+        verify_documents()
+        print("Document runtime checks passed")
+        sys.exit(0)
     with tempfile.TemporaryDirectory() as directory:
         verify(Path(directory), args.redis_port)
     print("Runtime checks passed")

@@ -10,6 +10,7 @@
 
 # Pull in production deps
 -r requirements.txt
+reportlab==4.4.4  # deterministic synthetic PDF fixtures
 
 # ----------------------------------------------------------
 # Testing
