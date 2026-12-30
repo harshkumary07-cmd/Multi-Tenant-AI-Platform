@@ -2,10 +2,10 @@
 File-type-specific text extraction modules -- implemented in Module 5.
 
 Modules:
-    pdf_parser.py -- pdfplumber extraction with header/footer removal and cleaning
+    pdf_parser.py -- native layout, tables and selective local OCR
     csv_parser.py -- pandas parsing with column:value row serialisation
 
-Each parser accepts raw bytes and returns a clean text string.
+PDF and image ingestion preserves pages and elements. CSV produces row text.
 Parsers raise domain exceptions on failure:
     CorruptFileError    -- PDF cannot be opened or parsed
     CSVParseError       -- CSV encoding or delimiter error

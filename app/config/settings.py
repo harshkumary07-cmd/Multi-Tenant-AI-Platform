@@ -244,6 +244,13 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # File upload (used in Module 5)
     # ------------------------------------------------------------------
+    MAX_DOCUMENT_PAGES: int = Field(default=60, ge=1, le=500)
+    MAX_IMAGE_PIXELS: int = Field(default=8_000_000, ge=10000, le=20_000_000)
+    MAX_EXTRACTED_CHARS: int = Field(default=500_000, ge=1, le=2_000_000)
+    MAX_TABLE_CELLS: int = Field(default=5000, ge=1, le=50000)
+    OCR_LANGUAGE: Literal["eng"] = "eng"
+    OCR_TIMEOUT_SECONDS: int = Field(default=15, ge=1, le=60)
+    OCR_DPI: int = Field(default=180, ge=72, le=300)
     MAX_UPLOAD_SIZE_MB: int = Field(
         default=50,
         description=(

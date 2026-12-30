@@ -20,7 +20,7 @@ Row serialisation format:
     Rows where every column is NaN are skipped entirely.
 
 Encoding detection:
-    Tries UTF-8 first, then falls back to latin-1.
+    Tries UTF-8 first, then Windows-1252 and latin-1.
     latin-1 is a strict superset of ASCII and will decode any byte
     sequence without raising a UnicodeDecodeError (values may be
     garbled but parsing will succeed).
@@ -31,7 +31,7 @@ import io
 import pandas as pd
 
 from app.logging.logger import get_logger
-from app.models.exceptions import CSVParseError, EmptyDocumentError
+from app.models.exceptions import CSVParseError, EmptyDocumentError, FileTooLargeError
 
 logger = get_logger(__name__)
 
@@ -59,9 +59,9 @@ def _try_parse(file_bytes: bytes, encoding: str) -> pd.DataFrame:
     return pd.read_csv(
         io.BytesIO(file_bytes),
         encoding=encoding,
-        dtype=str,          # read all columns as strings to avoid type errors
-        keep_default_na=True,
-        na_values=["", "NA", "N/A", "null", "NULL", "none", "None"],
+        dtype=str,  # read all columns as strings to avoid type errors
+        keep_default_na=False,
+        na_values=[""],
     )
 
 
@@ -88,11 +88,11 @@ def serialise_row(row: pd.Series, columns: list[str]) -> str:
     return ROW_SEPARATOR.join(parts)
 
 
-def parse_csv(file_bytes: bytes, filename: str) -> str:
+def parse_csv(file_bytes: bytes, filename: str, max_chars: int = 500_000) -> str:
     """
     Parse a CSV file and serialise all rows to text.
 
-    Attempts UTF-8 encoding first, falls back to latin-1. Raises
+    Attempts UTF-8 encoding first, then Windows-1252 and latin-1. Raises
     CSVParseError if both encodings fail or if the file has no columns.
 
     Args:
@@ -109,44 +109,45 @@ def parse_csv(file_bytes: bytes, filename: str) -> str:
         EmptyDocumentError: If all rows are empty after serialisation.
     """
     df: pd.DataFrame | None = None
-    last_error: Exception | None = None
 
-    for encoding in ("utf-8", "latin-1"):
+    if b"\x00" in file_bytes:
+        raise CSVParseError("Binary content is not CSV")
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             df = _try_parse(file_bytes, encoding)
             logger.debug(
                 "csv parsed",
                 extra={
-                    "source_file": filename,
                     "encoding": encoding,
                     "rows": len(df),
                     "columns": len(df.columns),
                 },
             )
             break
-        except Exception as exc:
-            last_error = exc
+        except (UnicodeError, pd.errors.ParserError, pd.errors.EmptyDataError):
             continue
 
     if df is None:
         raise CSVParseError(
             f"Failed to parse '{filename}' as CSV with UTF-8 or latin-1 encoding. "
-            f"Last error: {last_error}. "
             "Check that the file is a valid comma-separated text file."
         )
 
     if len(df.columns) == 0:
         raise CSVParseError(
-            f"'{filename}' has zero columns. "
-            "The file may be empty or not a valid CSV."
+            f"'{filename}' has zero columns. " "The file may be empty or not a valid CSV."
         )
 
     columns = list(df.columns)
     serialised_rows: list[str] = []
 
+    length = 0
     for _, row in df.iterrows():
         line = serialise_row(row, columns)
         if line:  # skip rows where all values were NaN
+            length += len(line) + int(bool(serialised_rows))
+            if length > max_chars:
+                raise FileTooLargeError("CSV text budget exceeded")
             serialised_rows.append(line)
 
     if len(serialised_rows) < MIN_ROW_COUNT:
@@ -160,10 +161,9 @@ def parse_csv(file_bytes: bytes, filename: str) -> str:
     logger.info(
         "csv parsed",
         extra={
-            "source_file": filename,
             "total_rows": len(df),
             "serialised_rows": len(serialised_rows),
-            "columns": columns,
+            "columns": len(columns),
             "total_chars": len(full_text),
         },
     )

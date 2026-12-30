@@ -79,6 +79,8 @@ RUN mkdir -p /home/appuser/.cache && \
 
 ENV HOME=/home/appuser HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
+# English CPU OCR, installed before dropping privileges. No runtime downloads.
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
 # Copy application source. Excluded by .dockerignore: .git, .env,
