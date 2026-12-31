@@ -451,7 +451,7 @@ class OllamaProvider(LLMProvider):
                         else {}
                     ),
                 },
-                trust_env=not structured,
+                trust_env=False,
                 timeout=httpx.Timeout(
                     float(self.timeout_seconds), connect=min(5, self.timeout_seconds)
                 ),

@@ -61,6 +61,7 @@ from app.models.exceptions import (
     UserNotFoundError,
     VectorStoreError,
 )
+from app.services.managed_provider import InferenceError
 
 logger = get_logger(__name__)
 
@@ -119,6 +120,22 @@ class ErrorHandlerMiddleware(BaseHTTPMiddleware):
         except PlatformError as exc:
             status_code = _STATUS_MAP.get(type(exc), _DEFAULT_STATUS)
             error_code = _exception_to_error_code(exc)
+            if isinstance(exc, InferenceError):
+                status_code = {
+                    "forbidden": 403,
+                    "document_policy": 403,
+                    "grounding_required": 403,
+                    "quota": 429,
+                    "rate_limit": 429,
+                    "timeout": 504,
+                    "deadline": 504,
+                    "context": 422,
+                    "circuit_open": 503,
+                    "credentials": 503,
+                    "model_unavailable": 503,
+                    "unavailable": 503,
+                }.get(exc.code, 502)
+                error_code = "INFERENCE_" + exc.code.upper()
             # Upstream exceptions can include document snippets or provider credentials.
             message = "Request failed. Check the input or contact the operator."
 

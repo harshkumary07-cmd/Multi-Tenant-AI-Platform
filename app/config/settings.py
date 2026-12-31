@@ -37,13 +37,32 @@ Usage:
     key  = settings.LLM_API_KEY.get_secret_value()  # llm_service.py only
 """
 
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class TenantInference(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    # One exact deployment per tenant. No automatic provider substitution.
+    deployment: str = "ollama/tinyllama:latest"
+    cloud: bool = False
+    synthetic_documents: frozenset[str] = frozenset()
+    requests: int = Field(default=0, ge=0, le=100000)
+    extract_fallback: bool = True
+    timeout: int = Field(default=30, ge=1, le=120)
+
+
+class Rate(BaseModel):
+    input_per_million: float = Field(gt=0, allow_inf_nan=False)
+    output_per_million: float = Field(gt=0, allow_inf_nan=False)
+    source: str = Field(pattern=r"^https://")
+    effective: date
 
 
 class Settings(BaseSettings):
@@ -189,6 +208,17 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Retrieval (used in Module 6)
     # ------------------------------------------------------------------
+    ORCHESTRATION: bool = False
+    CLOUD_ENABLED: bool = False
+    CLOUD_DOCUMENTS: bool = False
+    CLOUD_KEYS: dict[str, SecretStr] = Field(default_factory=dict, repr=False, exclude=True)
+    CLOUD_CONTEXTS: dict[str, int] = Field(default_factory=dict)
+    PRICES_USD: dict[str, Rate] = Field(default_factory=dict)
+    TENANT_INFERENCE: dict[str, TenantInference] = Field(default_factory=dict)
+    LOCAL_MODEL: Literal["tinyllama:latest", "mistral:latest", "llama3:latest"] = "tinyllama:latest"
+    LOCAL_REQUESTS: int = Field(default=100, ge=0, le=100000)
+    INFERENCE_OUTPUT: int = Field(default=256, ge=32, le=512)
+    BREAKER_SECONDS: int = Field(default=30, ge=1, le=300)
     ANSWER_MODE: Literal["legacy", "extract", "verified"] = "legacy"
     CHUNK_STRATEGY: Literal["fixed", "token", "structure"] = "fixed"
     PASSAGE_TOKENS: int = Field(default=128, ge=64, le=254)
@@ -221,7 +251,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     LLM_PROVIDER: Literal["openai", "anthropic", "local", "ollama"] = Field(
         default="local",
-        description="Primary LLM provider. Failover chain: primary -> secondary -> local.",
+        description="Compatibility provider. Cloud execution requires managed routing.",
     )
     LLM_MODEL_NAME: str = Field(
         default="gpt-4o",
@@ -373,6 +403,15 @@ def validate_startup_config(settings: Settings) -> None:
     # Authentication, collection namespace and CORS
     # ------------------------------------------------------------------
     ollama = urlsplit(settings.OLLAMA_BASE_URL)
+    if settings.LLM_PROVIDER in {"openai", "anthropic"}:
+        errors.append("Use managed deployment policy for cloud providers")
+    if settings.LLM_PROVIDER == "ollama" and (
+        ollama.hostname not in {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
+        or ollama.scheme != "http"
+        or ollama.path not in ("", "/")
+        or "cloud" in settings.LLM_MODEL_NAME.lower()
+    ):
+        errors.append("Ollama must be local")
     if settings.ANSWER_MODE == "verified" and (
         settings.LLM_PROVIDER != "ollama"
         or ollama.hostname not in {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
@@ -468,7 +507,7 @@ def validate_startup_config(settings: Settings) -> None:
     if settings.APP_ENV == "production":
 
         # Rule 8: LLM API key must not be the placeholder
-        if settings.LLM_API_KEY.get_secret_value() == "changeme":
+        if not settings.ORCHESTRATION and settings.LLM_API_KEY.get_secret_value() == "changeme":
             errors.append(
                 "LLM_API_KEY is set to the placeholder value 'changeme'. "
                 "Set a real API key before deploying to production. "

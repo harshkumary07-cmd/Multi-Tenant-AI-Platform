@@ -82,6 +82,20 @@ class Citation:
 
 
 @dataclass(frozen=True)
+class Execution:
+    intent: str
+    path: str
+    provider: str | None = None
+    model: str | None = None
+    revision: str | None = None
+    fallback: str | None = None
+    usage_source: str = "none"
+    requests: int = 0
+    generation_ms: int = 0
+    estimated_usd: float | None = None
+
+
+@dataclass(frozen=True)
 class QueryResult:
     """
     Result of a completed RAG query pipeline run.
@@ -139,6 +153,7 @@ class QueryResult:
     citations: list[Citation] = field(default_factory=list)
     missing_information: list[str] = field(default_factory=list)
     verification: str = "none"
+    execution: Execution | None = None
 
     @property
     def has_answer(self) -> bool:
