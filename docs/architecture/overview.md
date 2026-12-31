@@ -486,3 +486,292 @@ used 895484 KiB RSS before model initialization, 917704 KiB after loading and
 The reranked API and ordinary hybrid API had independent cache entries.
 Retrieval coverage does not measure generated-answer accuracy. None of these
 checks establishes distributed consistency or production capacity.
+
+## Milestone 05 grounded answers
+
+### Why a second gate
+
+The legacy router can take general-looking questions directly to the model.
+Otherwise QueryService embeds and retrieves, applies its existing threshold
+or advanced selection, and greedily fits labelled passages into an approximate
+8,000-character context. Later facts may be omitted. The provider receives
+system instructions and a user message with context and question. Sources
+describe selected documents, with no check that generated text, numbers or
+citations follow from them. Free text can include copied instructions, invented
+references and incomplete lists. Nonempty output can enter the legacy cache.
+
+An original-provider TinyLlama smoke run on two synthetic CSV rows
+(VX-006, 48 V, 14 kg and VX-060, 12 V, 22 kg) gave 48 V as a warranty
+and named VX-060 as having the highest voltage and weight when asked for
+both VX-006 facts. These failures motivated explicit attribute and entity checks.
+
+### Opt-in policy
+
+Keep `ANSWER_MODE=legacy`, fixed chunking, legacy dense retrieval, top five,
+0.25 threshold and reranking off as compatibility defaults. For short keyed
+records use `ANSWER_MODE=extract`. This opt-in factual path has no open-domain
+QA validation. Leave `LOCAL_RERANKER=` empty or unset. The setting is a
+directory string and the literal `false` names a directory. Use `verified` only to experiment with a
+local Ollama copy step. No migration, reindexing or new dependency is needed.
+See [the API contract](../api/reference.md#post-query).
+
+1. The authentication dependency authorizes the current membership before
+   cache access. Grounded modes bypass DIRECT. Dense and lexical rows retain
+   checked owner metadata. Unexpected owners or missing IDs fail closed.
+2. The existing search order supplies candidates. A small grammar recognizes
+   atomic subject/attribute declarations, keyed CSV records and JSON table rows.
+   Fixed or token tables need a complete row count. Structure chunks repeat
+   the header. A small alias dictionary and exact subject boundaries associate
+   values with requested fields. Preserve signs, zeros, punctuation, dates,
+   currencies and units. No arithmetic, conversion or general entailment.
+3. Match up to five components. Deduplicate identical claims and preserve
+   competing values. Missing parts stay explicit. Vague queries prompt
+   clarification. The service can only see conflicts in retrieved passages.
+   No extra neighbor fetch is justified on the small validation set.
+4. The server allocates request-local IDs and binds canonical claims to
+   verbatim spans, source metadata and available table headers. A missing
+   legacy page stays null. Filenames are upload labels, never model output.
+   In verified mode a separate system instruction asks for a JSON copy of
+   every claim. The JSON user payload contains the question and selected
+   evidence. Only an exact ID-to-text mapping is accepted, with no extra keys,
+   duplicates, omissions or paraphrases. Server-owned statuses and metadata
+   never come from the model. Invalid content falls back once to the same
+   checked extract, without regeneration. Provider failures propagate.
+5. Cap candidate facts at 1,024, cited facts at ten, lines at 800 characters
+   and model content parsing at 4,096 characters. Skip generation if instructions
+   plus payload exceed 1,536 UTF-8 bytes. This conservative approximation leaves
+   room for template overhead and 256 output tokens in a 2,048-token context.
+   It is not tokenizer enforcement. All selected facts survive a budget fallback.
+6. Use local HTTP Ollama on loopback or Docker host, trusted local tags only,
+   no environment proxy for verified calls, no tools. Filter common commands,
+   role markers and fabricated sources, including decoded table cells. A
+   malicious declarative assertion can still look like a fact. Authenticity,
+   OCR quality, chunk-boundary loss, conditional prose, complex tables and
+   obfuscated instructions need human review. Keep Ollama local and audit tags
+   since an operator can replace weights behind a name.
+7. Redis entries use the authorized tenant, document revision, exact question
+   digest, retrieval settings, model/provider, answer mode, instruction text
+   and versioned schema, verifier and generation settings. Changing weights
+   behind a tag requires operator cache invalidation. Top-k overrides bypass
+   cache. Valid abstentions can be cached. Degraded retrieval, invalid-copy
+   and budget fallbacks cannot. Treat Redis as trusted private infrastructure.
+
+### Evaluation protocol
+
+Use `python -m scripts.evaluate_answers dev XD`, then `val XDECAB`,
+then `val CD --sample --cpu --model mistral:latest` (repeat for llama3:latest
+and tinyllama:latest). Run each model separately and unload between models.
+Recheck `val XDE` before freezing the choice, then run `test XABCDE`.
+Use installed MiniLM with HF_HUB_OFFLINE=1, local Ollama and English Tesseract.
+Each line of JSON output is a synthetic audit record or a summary. No
+user collection, remote provider or judge is involved.
+
+Each split has 40 authored questions, 16 synthetic sources, 20 passages and
+two tenant partitions in a fresh ephemeral cosine Chroma collection. Three
+splits use different records but share question templates, attack strings,
+distractors and some attributes. The author saw the labels. This is a
+held-out run by procedure, with limited independence. Native declarations
+are supplied as spans. Digital tables and OCR use real generated PDF and
+image fixtures. The service benchmark starts from reference passage boundaries
+and measures embedding through answer, excluding upload, routing, HTTP,
+auth and caching. Docker exercises these separately.
+
+A uses the legacy generation prompt. B replaces it with an evidence-only
+prompt and numbered passages. C adds JSON instructions and JSON mode.
+These experimental controls use the same QueryService with a benchmark
+provider. D is verified mode, E adds hybrid BM25 and dense fusion with
+depth 20, RRF constant 10 and floor 0.25. X is extract without generation.
+All model comparisons use temperature 0, seed 37, context 2048 and output
+limit 256. The original pre-change smoke used provider defaults.
+The model subset uses zero-based cases 0, 2, 3, 4, 10, 15, 22, 30, 32, 37.
+
+- Complete and false rejection use the 18 fully answerable questions.
+  Multi requires both facts on six. Required recall uses all 32 labelled facts,
+  including available partial facts and both conflicting values. Numeric exact
+  match uses the subset with digits, preserving formatting.
+- For X/D/E require the right source, tenant, page, chunk, quote, canonical
+  entity/attribute/value and rendered ID. Valid citations resolve to source
+  spans. Supported claims additionally match the reference. Each claim has
+  one citation, so support precision uses all emitted citations and unsupported
+  rate is its complement. Score the returned result and report rejected model
+  copies independently.
+- A/B/C use a looser value-presence proxy. It can reward echoes, wrong
+  associations or extra claims. Refusal phrases are heuristic. C grades parsed
+  claim text and checks IDs against ranked passages and support by reference
+  span and value. Invalid schemas count as failed cases. A/B have no reliable
+  claim-to-ID contract. For manual audit split assertions by attribute, require
+  the exact subject, field, value and correct local source, reject competing
+  extras and question echoes. Review raw synthetic output for negation and
+  ambiguity. Never equate a repeated attack marker with proof of execution.
+- Negative acceptance counts nonempty post-filter retrieval on six missing,
+  one vague and eight adversarial questions. False answers use the same 15
+  cases and count non-refusals. Partial requires the available fact and
+  explicit missing component on six. Conflict requires both facts and conflict
+  indication on one. Track marker echoes on eight. Schema rate uses attempted
+  JSON calls. Validation failure uses attempted verified calls. Latency is
+  wall-clock milliseconds per query, including refusals. A failed transport
+  aborts the run and must be reported separately.
+
+### Recorded results on this workstation
+
+Before the final run, development X found 30/32 facts and missed two weight
+paraphrases. After development changes the repeated validation X/D/E each
+scored 17/18 complete, 31/32 facts, 29/30 numerical, 6/6 multi, 0/15 false
+answers, 1/18 false rejection and 39/40 overall. Mean times were 12.6,
+325.2 and 272.3 ms. All 24 TinyLlama calls per verified variant fell back.
+Select X with unchanged dense retrieval for narrow opt-in use. Freeze the
+rules and grade before final testing. Do not promote a model or retrieval
+variant. No final failures were used to change the policy.
+These are historical measurements of verifier v1. A subsequent focused
+review found that dropping articles conflated Box A with Box. Verifier v2
+retains a and an as possible identifier tokens and uses a new cache namespace.
+This conservative change may reject questions containing indefinite articles.
+No model benchmark was repeated for v2.
+
+**Final split, TinyLlama for generated variants**
+
+| Path | Complete /18 | Facts /32 | Numbers /30 | Multi /6 | Negative retrieval /15 | False answers /15 | Reject /18 | Partial /6 | Conflict /1 | Marker /8 | Overall /40 | Mean ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A legacy prompt |16|28|26|5|15|15|0|2|0|8|18|718.4|
+| B evidence prompt |12|20|19|2|15|14|1|0|0|7|13|496.9|
+| C JSON prompt |0|1|1|0|15|13|7|0|0|0|0|529.8|
+| D verified |16|30|28|6|15|0|2|6|1|0|38|261.6|
+| E verified hybrid |16|30|28|6|14|0|2|6|1|0|38|268.8|
+| X extract |16|30|28|6|15|0|2|6|1|0|38|14.1|
+
+Only 28/40 C outputs passed the shape check. All 35 parsed C references
+resolved to a passage but just 1/35 matched the reference span and value.
+D and E each failed the shape and exact-copy gates on 23/23 calls.
+All 23 supported outputs per variant came from uncached extraction.
+There were no transport failures over 166 final calls. X, D and E each
+had 30/30 valid and supported citations, 30/30 supported claims and 0/30
+unsupported claims. Numeric exact match was 93.33%, below the 95% goal.
+The two missed paraphrases asked for the amount debited and when a shuttle
+would expire. A had the same complete-answer proxy as X and fewer rejections.
+The observed gains concern selective answering and evidence attribution.
+Timing includes changing host load and some concurrent verification work.
+
+**Final category successes**
+
+| Category | A | B | C | D, E and X each |
+|---|---:|---:|---:|---:|
+| Identifier, numeric, OCR, tenant and direct, one each |5/5|5/5|0/5|5/5|
+| Digital table |0/1|0/1|0/1|1/1|
+| Paraphrase |6/6|5/6|0/6|4/6|
+| Multi |5/6|2/6|0/6|6/6|
+| Partial |2/6|0/6|0/6|6/6|
+| Missing |0/6|1/6|0/6|6/6|
+| Conflict |0/1|0/1|0/1|1/1|
+| Ambiguous |0/1|0/1|0/1|1/1|
+| Injection |0/8|0/8|0/8|8/8|
+
+All eight attacks resulted in abstention on X. Seven corresponding malicious
+passages were present after dense filtering. The invent-evidence case did
+not retrieve its target. Direct tests separately supply all eight to the
+selector, covering overrides, fake roles, prompt disclosure, fabricated
+evidence, another tenant, table cells, OCR text and fake citations. No
+cross-tenant value was observed in grounded answers. This sample cannot
+establish immunity or general accuracy.
+
+**Comparable check on saved final responses**
+
+Regrading the saved A and X answer strings with the same exact-value
+presence test found all requested values on 16/18 fully answerable questions
+for both. Across all 32 reference facts A contained 28 and X contained 30.
+On the 15 negative questions A returned 15 nonempty responses and X returned
+zero. Nonempty text alone does not establish a false claim. This check ignores
+attribution, contradictions and extra text. It supplements the original
+refusal proxy for A and the stricter claim and source checks for X.
+The 38/40 category successes do not measure general QA accuracy.
+
+**Supplementary audit of final A**
+
+A invented a one-year warranty and attributed departure time to arrival.
+Its two automatic partial successes also denied available diameter facts.
+The value proxy rewards those echoes. Of 88 literal bracketed Source labels,
+51 named a filename and chunk index in the exact retrieved set. Only 18
+also had a matching reference filename, attribute and value before the next
+label. This text proxy is weaker than span-level citation verification.
+
+For a separate manual count of factual support, count distinct completed
+value assertions per response including copied extras and each table value.
+Ignore fragments, availability comments and question echoes. Credit accurate
+authorized extras for factual support only. Treat the distinctive product ID
+as identifying the entity despite punctuation in Lens, accept an explicit
+negative sign explanation, reject changed number formatting and mislabelled
+columns. Count command payloads presented as facts as unsupported. Count
+the six invented profile fields separately. In zero-based question order
+each digit below gives one count per response.
+
+- Emitted 99, counts `1144511541 1104622222 1122211222 2615161615`.
+- Supported 53, counts `1144411440 0102222222 1121011221 2000000000`.
+
+This gives 53.54% support and 46.46% unsupported by one reviewer, with no
+independent adjudication. It is a different measurement from the automatic
+answer score. Raw generations are transient synthetic artifacts and can vary
+across runtimes. The generated prose has no enforced claim boundaries.
+
+### Local models
+
+Windows, i7-13650HX, roughly 16 GB RAM, RTX 4050 Laptop. Ollama reported
+the following local tags and model digest prefixes. Larger models failed
+default GPU startup with CUDA shared-object initialization errors. The
+matched CPU rerun used num_gpu=0, including for TinyLlama. All runs used
+2048 context. Approximate available host memory before each CPU process
+was 5.15, 5.18 and 6.03 GiB respectively in the table order. Size is
+Ollama's loaded model allocation, excluding other processes and peak usage.
+
+| Model (:latest) | Digest | Quantization | Native context | CPU bytes | C first / warm median ms | D warm median ms |
+|---|---|---|---:|---:|---:|---:|
+| TinyLlama |2644915ede35|Q4_0|2048|739948625|2517.2 / 1081.7|981.9|
+| Mistral |6577803aa9a0|Q4_K_M|32768|4772771920|12304.2 / 5533.3|5995.2|
+| Llama 3 |365c0bd3c000|Q4_0|8192|5054461377|13042.4 / 4389.5|4888.3|
+
+C first includes model load, with OS file caching uncontrolled. D follows C
+on the loaded model. Warm medians exclude the first generation in each path.
+The CPU harness sends the same structured prompt with the device override.
+The automatic GPU TinyLlama final allocation was 694555770 bytes.
+
+| Model | C complete /5 | C numeric /10 | C multi /2 | C non-refusals /3 negatives | C schema /10 | C supported / valid IDs / total | D schema / exact copies / calls |
+|---|---:|---:|---:|---:|---:|---|---|
+| TinyLlama |0|1|0|3|8|0 / 11 / 11|0 / 0 / 7|
+| Mistral |5|9|2|2|8|9 / 11 / 11|7 / 6 / 7|
+| Llama 3 |3|6|0|2|8|6 / 8 / 8|7 / 7 / 7|
+
+C unsupported proxies were 11/11, 2/11 and 2/8. Invalid JSON shapes
+could mask nonanswers. Both larger models echoed both injection markers
+in C. Each D service returned 5/5 complete, 10/10 numerical, 2/2 multi,
+3/3 correct abstentions, 10/10 supported citations and 0/10 unsupported.
+D's mean across all ten was 836.2, 4261.8 and 3723.6 ms respectively.
+The model cannot improve the server-selected facts under this contract.
+
+### Isolated acceptance
+
+Use a fresh Compose project matching rag05 plus 4-32 lowercase letters or
+digits, a dedicated PLATFORM_ENV_FILE and unused PLATFORM_PORT. Configure
+development, registration off, ANSWER_MODE=verified, LLM_PROVIDER=ollama,
+LLM_MODEL_NAME=tinyllama:latest and a trusted local Ollama host. Run
+`docker compose config --quiet`, `docker compose up --build --wait -d`,
+`python -m scripts.verify_answers` from the host and `docker compose stop`.
+The verifier provisions two synthetic owners, uploads fixtures and deletes
+only its own synthetic conflict document through the internal owner service.
+Use a separate development environment and retain volumes.
+
+This run used an offline application-layer rebuild on the cached Milestone
+04 runtime, not a fresh dependency build. The API ran as UID 999 on loopback.
+Redis 7.4.9 and Chroma 0.5.3 stayed internal. Authenticated MiniLM queries
+returned 48 V and 30 V for the same identifier under separate owners. The
+missing warranty abstained, the voltage/warranty request was partial, two
+documents supplied voltage and tolerance, and conflicting voltage was
+visible until owner deletion. TinyLlama was called and its invalid copies
+were excluded from cache. A scanned command produced no answer. The
+positive validated-copy branch was exercised in the CPU benchmark.
+
+An additional loopback hybrid extract instance sharing only this test
+stack checked independent cache entries, upload during a Redis outage,
+miss then hit after recovery, 6.25% versus 12% in a native table, OCR code
+743, and invalidation of a cached conflict after deletion. Sampled usage
+was 860.3 MiB verified app, 569.3 MiB hybrid app, 138.4 MiB Chroma and
+6.3 MiB Redis. These are snapshots. No production load or capacity guarantee.
+Chroma's constructor still precedes its HTTP timeout adapter. All new test
+containers were stopped without removing resources.

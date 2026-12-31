@@ -114,7 +114,31 @@ Submit a natural language query.
 - `query`: 1–2000 characters (required)
 - `top_k`: 1–20 (optional, overrides `RETRIEVAL_TOP_K` setting)
 
-**Response 200 (answer):**
+**Answer policy**
+
+The server selects `ANSWER_MODE`. Requests cannot override it. The existing fields
+remain available. Both grounded modes use RETRIEVE even for general-looking queries.
+They support short keyed facts, for example `What is the voltage of VX-006?`
+against `VX-006 voltage is 48 V.`. Use the following additional response fields.
+
+| Field | Meaning |
+| --- | --- |
+| answer_status | Legacy DIRECT returns `general`, legacy RETRIEVE returns `unverified`. Grounded outcomes are `answered`, `partial`, `conflicting`, `insufficient` and `ambiguous`. |
+| citations | Per-claim evidence, empty outside supported grounded facts. Each entry contains `evidence_id`, `doc_id`, `source`, `chunk_id`, nullable `page_number`, `element_kind`, `method`, `table_header`, `warnings`, exact `quote` and canonical `claim`. |
+| missing_information | Unmatched question components where identifiable. Conflicts take precedence over partial status. |
+| verification | `none`, `extract`, `validated_copy`, `invalid_output_extract` or `budget_extract`. The last two use server extracts without caching. |
+
+For example, `VX-006 / voltage: 48 V [E1]` links to the claim and source span
+in the E1 citation of this response only. A partial answer presents known facts.
+A conflict lists alternatives with their own citations. Display status and missing
+parts with the answer. Render source text as untrusted plain text. The legacy
+`sources` list is document-level and does not verify generated prose.
+Grounded `chunks_used` counts supporting passages. Token usage is zero when
+generation is skipped. Insufficient or ambiguous evidence returns HTTP 200
+with a null answer and reason. Authentication and authorization failures remain
+401 and 403. Provider and storage failures remain errors.
+
+**Response 200 (legacy answer, selected fields):**
 ```json
 {
   "query": "What were the Q3 revenue figures?",
