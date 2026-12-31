@@ -1,0 +1,34 @@
+# Ten documents per split. Five per tenant. kind|fact A|fact B|question A|question B|both|absent
+[dev]
+ocr|Harbor radio channel is 731.|Harbor crews report at dawn.|Harbor radio channel?|When do port workers check in?|Harbor channel and report time?|Harbor radio battery life?
+policy|Visitor badges expire after 12 hours.|Security collects badges at exit.|Visitor badge duration?|Who takes back the passes when leaving?|Badge validity and collection authority?|Visitor badge replacement fee?
+technical|Pump AX-004 operates at 36 V.|AX-004 uses a copper seal.|AX-004 voltage|What seals the pump?|AX-004 voltage and seal?|AX-004 warranty period?
+table|["R-017", "bolts", "$19.50"]|["R-018", "nuts", "$13.20"]|R-017 cost|How much for nuts?|Prices R-017 and R-018?|R-019 cost?
+manual|Backup pump AX-040 needs 24 V.|Backup intake closes on alarm.|AX-040 power voltage?|What shuts when a warning sounds?|Backup pump voltage and alarm response?|Backup pump manufacturer?
+native|Harbor radio channel is 482.|Night dispatch begins at sunset.|Harbor radio channel?|When does evening dispatch start?|Harbor radio and night dispatch time?|Harbor radio purchase date?
+policy|Lost keys must be reported within 2 hours.|The shift leader issues spare keys.|Lost key deadline?|Who hands out replacement keys?|Lost key reporting window and spare issuer?|Lost key penalty amount?
+technical|Relay YT-902 has six contacts.|Relay housing uses ceramic.|YT-902 contacts|What material encloses the relay?|Relay contact count and housing?|Relay YT-902 weight?
+table|["M-91", "filters", "$87.00"]|["M-19", "valves", "$73.60"]|M-91 price|How expensive are valves?|Compare M-91 and M-19 prices|M-91 stock count?
+manual|Relay YT-920 runs at 60 Hz.|YT-920 calibration occurs in June.|YT-920 frequency?|When is the relay adjusted?|YT-920 frequency and calibration month?|YT-920 serial number?
+[val]
+native|Orchard gate opens at noon.|Deliveries enter via south lane.|Orchard gate opening?|Which road should incoming trucks take?|Orchard opening and delivery route?|Orchard gate closing time?
+policy|Travel receipts are retained for 90 days.|Finance approves foreign trips.|Travel receipts retention?|Who signs off on overseas journeys?|Travel retention and foreign approver?|Travel meal allowance?
+technical|Drill D-041 uses 8 mm bits.|D-041 stops at 70 C.|D-041 bit diameter|When does the drill cut out from heat?|D-041 bit and cutoff temperature?|Drill D-041 torque?
+table|["P-501", "gloves", "$11.75"]|["P-510", "masks", "$18.10"]|P-501 gloves invoice|Cost of face masks?|P-501 and P-510 charges?|P-500 gloves invoice?
+manual|Drill D-014 has a cobalt tip.|D-014 speed reaches 800 rpm.|D-014 tip metal|How fast does D-014 spin?|D-014 material and speed?|D-014 maintenance interval?
+ocr|Orchard gate opens at sunrise.|Cold storage is in building seven.|Orchard gate opening?|Where is produce kept chilled?|Orchard opening and cold storage location?|Orchard gate width?
+technical|Freezer ZF-16 capacity is 420 L.|ZF-16 alarm flashes amber.|ZF-16 capacity|Which color indicates a freezer fault?|ZF-16 volume and alarm color?|ZF-16 refrigerant type?
+policy|Lab coats go to laundry on Fridays.|The lab supervisor orders coats.|Lab coat laundry schedule?|Who buys laboratory clothing?|Lab coat washing day and purchaser?|Lab coat sizes?
+table|["BL-37", "beakers", "$52.90"]|["BL-73", "vials", "$23.85"]|BL-37 balance|What do vials cost?|BL-37 and BL-73 amounts?|BL-37 supplier address?
+manual|Freezer ZF-61 requires two fuses.|ZF-61 drain sits below the shelf.|ZF-61 fuse count|Where is the freezer water outlet?|ZF-61 fuses and drain location?|ZF-61 compressor warranty?
+[test]
+policy|Library returns go through the blue hatch.|Renewals are limited to twice per loan.|Where do library returns go?|How often may a reader extend borrowing?|Return hatch color and loan renewal limit?|Library overdue fines?
+ocr|The ferry departs at nine.|Bicycles board from the rear.|Ferry departure time?|Where do cyclists embark?|Ferry sailing time and bicycle entrance?|Ferry arrival time?
+technical|Lens LS-008 provides 12x zoom.|LS-008 accepts a 49 mm hood.|LS-008 zoom|What diameter shade fits LS-008?|Lens LS-008 magnification and hood?|LS-008 aperture?
+table|["BK-72", "atlases", "$61.09"]|["BK-27", "journals", "$42.60"]|BK-72 ledger amount|Price for journals?|Atlas and journal prices BK-72 BK-27?|BK-72 publication year?
+manual|Lens LS-080 weighs 210 g.|LS-080 ships with a cloth pouch.|LS-080 mass|What protective bag accompanies LS-080?|LS-080 weight and included bag?|LS-080 focal length?
+technical|Ferry departs at eleven.|Freight is loaded by crane.|Ferry departure time?|How is cargo lifted aboard?|Ferry departure and freight loading method?|Ferry ticket price?
+policy|Studio access requires a green wristband.|Guests leave before midnight.|Studio access credential?|When must visitors go home?|Studio wristband color and guest curfew?|Studio membership renewal fee?
+manual|Console MX-302 supports 16 tracks.|MX-302 presets reside on flash memory.|MX-302 track limit|Where does the mixer keep settings?|MX-302 tracks and preset storage?|MX-302 output impedance?
+table|["AU-007", "cables", "$17.95"]|["AU-070", "stands", "$80.40"]|AU-007 debit|Price of stands?|AU-007 and AU-070 costs?|AU-700 debit?
+native|Console MX-320 exports WAV files.|MX-320 headphone socket is on the left.|MX-320 export format|Which side takes headphones?|MX-320 file type and headphone placement?|MX-320 firmware release date?

@@ -273,3 +273,216 @@ Final local tests passed 660/660, including 99 API/integration tests and 17 isol
 - When does overlap preserve a fact? Create a long paragraph with a fact straddling character 512 and compare zero and 50 overlap.
 - How does tenant filtering differ from authentication? Draw the identity trust boundary and design a denial test for a verified principal claiming another tenant.
 - Why might a good retriever never run? Label ten routing examples and calculate how often DIRECT skips required evidence. Reserve new unseen questions for future tuning.
+
+## Milestone 04 retrieval experiments
+
+The shipped defaults remain `CHUNK_STRATEGY=fixed` (512 characters, overlap 50)
+and `SEARCH_MODE=legacy` (cosine at least 0.25, K=5). The candidate improved
+evidence completeness but accepted more negatives on the final split. Do not
+promote it on these results. To reproduce the candidate on a new isolated index:
+
+```dotenv
+CHUNK_STRATEGY=structure
+PASSAGE_TOKENS=128
+PASSAGE_OVERLAP=12
+SEARCH_MODE=hybrid
+SEARCH_DEPTH=20
+RRF_K=10
+SEARCH_FLOOR=0.25
+EVIDENCE_COVERAGE=0
+RERANK_MINIMUM=0
+LOCAL_RERANKER=
+```
+
+### Production path and limits
+
+- Authorization still supplies the tenant before cache access. DIRECT routing
+  bypasses retrieval. Use document-specific requests for retrieval tests.
+  The cache namespace includes the document ID revision, strategy, chunking,
+  model, provider, reranker path, collection, thresholds and algorithm versions.
+  The v2 retrieval fingerprint includes the pinned reranker revision and Chroma
+  endpoint. Optional reranker failures bypass cache writes for both answers and
+  no-evidence results. Explicit top-K requests continue bypassing cache.
+- New chunks carry index schema 2, chunk configuration, model and existing parser,
+  page and element metadata. Legacy missing model tags assume MiniLM. Changing
+  strategy does not rechunk old vectors and duplicate upload returns the original.
+  To migrate later, separately authorize a tenant-scoped export, create a new
+  collection, ingest verified originals with ownership and ID mappings, audit
+  counts, retrieval, cache isolation and model dimensions, then switch collection
+  with the old collection retained for rollback. No migration was run.
+- MiniLM uses a 256-token window including two special tokens. Repeating AX-001
+  followed by a comma 73 times gives 511 characters and 294 tokens before
+  truncation. Fixed mode retains that risk. Token mode slices source offsets and
+  prefers word boundaries. Structure mode also prefers newlines and sentences
+  within each extraction element. It repeats a digital table's first row in
+  bounded groups. A header plus one oversized row raises a resource error.
+  OCR tables remain plain text. Long queries log a warning and dense encoding
+  uses the prefix. The context limit remains an approximate 8000 characters.
+- SEARCH_MODE accepts legacy, dense, bm25 and hybrid. Advanced dense retrieves
+  from Chroma. BM25 uses k1=1.2, b=0.75 and positive log IDF, with case folding,
+  compact stop words and punctuation-aware identifiers. BM25-only ranking still
+  computes a query embedding for compatible source scores. A filtered Chroma
+  read supplies only the authenticated tenant on each lexical cache miss.
+  Ownership, ID prefix, dimension and model are checked. Above 1024 chunks
+  the request fails explicitly. No persistent side index or refresh worker.
+  New writes and deletions appear on the next read. Independent dense and sparse
+  reads are not one transaction during concurrent writes. The cap bounds rows,
+  not total bytes. Snapshot plus BM25 p50/p95 for 30 local synthetic searches
+  with 32, 256 and 1024 passages was 1.97/2.11, 12.95/13.78 and 53.22/58.68 ms.
+- Fusion adds 1/(RRF_K + one-based rank) once per list per ID. Missing entries
+  contribute zero. Ties use chunk IDs. Context preserves rank, while source
+  scores remain cosine similarities. Set SEARCH_FLOOR explicitly for the
+  candidate. Zero disables its cosine and identifier gate. A positive floor
+  keeps strong cosine matches or exact mixed alphanumeric identifiers and
+  requires all such identifiers among the leading results. EVIDENCE_COVERAGE
+  optionally gates content-word coverage and requires numeric terms.
+  Near-duplicate suppression uses term-set Jaccard at least 0.94 with a numeric
+  difference guard. This can miss changes in word order or negation. No evidence
+  returns the existing null answer. Similarity does not prove answerability.
+- Optional LOCAL_RERANKER points to an existing local safetensors directory.
+  Tested cross-encoder/ms-marco-MiniLM-L6-v2 revision
+  233902d25c440f23af6f7d6e94d2946bac0bee0a on CPU. Serialized inference
+  uses at most ten pairs, batches of four, maximum 512 tokens per pair.
+  Errors or overlong pairs log a warning and retain prior order. A positive
+  RERANK_MINIMUM gates the best sigmoid score and fails closed on model failure.
+  Scores are uncalibrated. No model weights are included in the repository.
+
+### Reproduction and scope
+
+Use the existing development environment, local MiniLM and Tesseract English.
+The historical benchmark remains separate. For the cross-encoder rows point
+BENCH_RERANKER at the approved snapshot, otherwise omit the variable.
+
+```powershell
+$env:HF_HUB_OFFLINE="1"
+$env:TRANSFORMERS_OFFLINE="1"
+$env:OMP_NUM_THREADS="2"
+$env:BENCH_RERANKER="$HOME\.cache\huggingface\hub\models--cross-encoder--ms-marco-MiniLM-L6-v2\snapshots\233902d25c440f23af6f7d6e94d2946bac0bee0a"
+python -m scripts.evaluate --split dev
+python -m scripts.evaluate --split held
+python -m scripts.evaluate_retrieval dev
+python -m scripts.evaluate_retrieval val
+python -m scripts.evaluate_retrieval test
+# Only with a dedicated empty Redis bound to localhost on 16405 and local TinyLlama
+$env:HYBRID_REDIS_PORT="16405"
+python -m scripts.benchmark_api
+```
+
+The host smoke uses FastAPI TestClient, real SQLite identity, local embeddings,
+in-process Chroma, real Redis and Ollama. The ablation excludes routing, network,
+cache and generation. Each split uses two tenant partitions, ten synthetic
+documents and 42 queries (30 answerable and 12 negative). Direct, identifier,
+table, paraphrase and multi-source-span labels follow the generator. Negative
+subgroups use a fixed positional partition of missing facts and two ambiguous
+probes. These labels do not measure difficulty independently. The author saw
+all source facts and templates. Test outcomes were withheld until selection.
+No retuning on test. Shared layout, padding and table templates, small tenant
+sizes and exact substring scoring limit generalization. Never reuse test as blind.
+
+For each K, count a source fact once on its first exact occurrence in the
+correct document. Recall is the fraction of facts found. Precision divides
+passages contributing new facts by K, even if fewer are returned. Hit and
+complete require any and all facts respectively. MRR uses the first contributing
+rank. Evidence nDCG averages 1/log2(1+first rank) over facts with zero for misses,
+using ideal co-location at rank one. Coverage means any returned evidence on an
+answerable query, even irrelevant evidence. False rejection is its complement.
+Negative acceptance means any result on a negative query. Count and token means
+include all queries, with MiniLM special tokens per passage, excluding prompt
+headers. Times are nearest-rank milliseconds for 42 top-ten searches with
+precomputed vectors. Smaller K uses prefixes except gates that depend on K.
+Cross gate sweeps reuse the same scored pairs. Raw JSON lines include all K,
+categories and stage timings. Hybrid and dense suffixes denote depth, RRF
+constant and coverage. Floor uses a cosine cutoff instead of coverage.
+
+### Recorded ablation at K=5
+
+Each cell gives recall / negative acceptance / false rejection.
+
+| Run | Development | Validation | Test | Test p50/p95 ms |
+|---|---|---|---|---|
+| fixed-legacy-10-10-0 | 0.95 / 0.8333 / 0.0333 | 0.9 / 0.8333 / 0.0667 | 0.95 / 0.6667 / 0.0333 | 1.292 / 1.487 |
+| token-legacy-10-10-0 | 0.9667 / 0.8333 / 0 | 0.95 / 0.8333 / 0 | 0.9833 / 0.8333 / 0 | 1.372 / 1.493 |
+| structure-legacy-10-10-0 | 1.0 / 0.8333 / 0 | 0.9333 / 0.8333 / 0.0333 | 1.0 / 0.75 / 0 | 1.248 / 1.384 |
+| structure-bm25-10-10-0 | 0.8 / 0.75 / 0.1333 | 0.75 / 0.8333 / 0.1333 | 0.7833 / 0.75 / 0.1667 | 1.251 / 1.421 |
+| structure-hybrid-10-10-0 | 1.0 / 1 / 0 | 1.0 / 1 / 0 | 1.0 / 1 / 0 | 2.54 / 2.663 |
+| structure-hybrid-20-60-0 | 1.0 / 1 / 0 | 1.0 / 1 / 0 | 1.0 / 1 / 0 | 2.685 / 2.854 |
+| structure-hybrid-20-10-0 | 1.0 / 1 / 0 | 1.0 / 1 / 0 | 1.0 / 1 / 0 | 2.709 / 2.874 |
+| structure-hybrid-20-10-0.4 | 0.6333 / 0.4167 / 0.3667 | 0.5333 / 0.3333 / 0.4667 | 0.5 / 0.0833 / 0.5 | 2.562 / 2.767 |
+| structure-hybrid-20-10-0.6 | 0.2667 / 0.1667 / 0.7333 | 0.3667 / 0.25 / 0.6333 | 0.2 / 0 / 0.8 | 2.587 / 2.735 |
+| structure-hybrid-20-10-0.75 | 0.1667 / 0 / 0.8333 | 0.0667 / 0 / 0.9333 | 0.1 / 0 / 0.9 | 2.518 / 2.677 |
+| structure-dense-20-10-0.4 | 0.6333 / 0.4167 / 0.3667 | 0.5333 / 0.3333 / 0.4667 | 0.5 / 0.0833 / 0.5 | 1.445 / 1.623 |
+| structure-dense-20-10-0.6 | 0.2667 / 0.1667 / 0.7333 | 0.3667 / 0.25 / 0.6333 | 0.2 / 0 / 0.8 | 1.418 / 1.527 |
+| structure-dense-20-10-0.75 | 0.1667 / 0 / 0.8333 | 0.0667 / 0 / 0.9333 | 0.1 / 0 / 0.9 | 1.412 / 1.492 |
+| structure-floor-20-10-0.25 | 1.0 / 0.75 / 0 | 0.9667 / 0.75 / 0 | 1.0 / 0.75 / 0 | 2.595 / 2.781 |
+| structure-floor-20-10-0.35 | 0.9 / 0.75 / 0.0667 | 0.9 / 0.75 / 0.0333 | 0.9333 / 0.5 / 0.0333 | 2.562 / 2.687 |
+| structure-floor-20-10-0.45 | 0.8333 / 0.75 / 0.1333 | 0.7667 / 0.6667 / 0.2333 | 0.7833 / 0.5 / 0.1667 | 2.601 / 2.786 |
+| cross-0.01 | 0.9 / 0.8333 / 0.1 | 0.8 / 0.75 / 0.2 | 0.9 / 0.5 / 0.1 | 152.055 / 160.567 |
+| cross-0.05 | 0.8667 / 0.8333 / 0.1333 | 0.7667 / 0.75 / 0.2333 | 0.8667 / 0.5 / 0.1333 | 152.055 / 160.567 |
+| cross-0.15 | 0.8 / 0.75 / 0.2 | 0.7667 / 0.6667 / 0.2333 | 0.8 / 0.4167 / 0.2 | 152.055 / 160.567 |
+| cross-0.3 | 0.7333 / 0.5833 / 0.2667 | 0.7667 / 0.5833 / 0.2333 | 0.7 / 0.4167 / 0.3 | 152.055 / 160.567 |
+| cross-0.5 | 0.7333 / 0.4167 / 0.2667 | 0.7333 / 0.5 / 0.2667 | 0.7 / 0.3333 / 0.3 | 152.055 / 160.567 |
+| cross-0.75 | 0.5667 / 0.4167 / 0.4333 | 0.6667 / 0.4167 / 0.3333 | 0.6667 / 0.25 / 0.3333 | 152.055 / 160.567 |
+| structure-cross-20-10-0 | 1.0 / 1 / 0 | 1.0 / 1 / 0 | 1.0 / 1 / 0 | 152.055 / 160.567 |
+
+### Final split comparison
+
+| Profile | K | recall | precision | hit | rr | ndcg | complete | coverage | negative_accept | reject | count | tokens |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fixed-legacy-10-10-0 | 1 | 0.7833 | 0.9333 | 0.9333 | 0.9333 | 0.7833 | 0.6333 | 0.9667 | 0.6667 | 0.0333 | 0.881 | 47.1667 |
+| fixed-legacy-10-10-0 | 3 | 0.95 | 0.4111 | 0.9667 | 0.95 | 0.8885 | 0.9333 | 0.9667 | 0.6667 | 0.0333 | 1.9524 | 142.5 |
+| fixed-legacy-10-10-0 | 5 | 0.95 | 0.2467 | 0.9667 | 0.95 | 0.8885 | 0.9333 | 0.9667 | 0.6667 | 0.0333 | 2.1667 | 156.9524 |
+| fixed-legacy-10-10-0 | 10 | 0.95 | 0.1233 | 0.9667 | 0.95 | 0.8885 | 0.9333 | 0.9667 | 0.6667 | 0.0333 | 2.2381 | 177.7143 |
+| structure-floor-20-10-0.25 | 1 | 0.75 | 0.8667 | 0.8667 | 0.8667 | 0.75 | 0.6333 | 0.9333 | 0.75 | 0.0667 | 0.881 | 29.6667 |
+| structure-floor-20-10-0.25 | 3 | 1.0 | 0.4333 | 1 | 0.9667 | 0.92 | 1 | 1 | 0.75 | 0 | 2 | 94.1905 |
+| structure-floor-20-10-0.25 | 5 | 1.0 | 0.26 | 1 | 0.9667 | 0.92 | 1 | 1 | 0.75 | 0 | 2.381 | 130.7143 |
+| structure-floor-20-10-0.25 | 10 | 1.0 | 0.13 | 1 | 0.9667 | 0.92 | 1 | 1 | 0.75 | 0 | 2.7619 | 175.119 |
+
+| Test group | n | Fixed recall or negative acceptance | Candidate recall or negative acceptance | Candidate mean passages |
+|---|---|---|---|---|
+| direct | 8 | 0.875 | 1.0 | 2.375 |
+| paraphrase | 8 | 1.0 | 1.0 | 2 |
+| multi | 10 | 0.95 | 1.0 | 2.8 |
+| absent | 4 | 0.75 | 1 | 1.5 |
+| hard | 6 | 0.8333 | 0.8333 | 2.8333 |
+| identifier | 2 | 1.0 | 1.0 | 3.5 |
+| table | 2 | 1.0 | 1.0 | 3.5 |
+| ambiguous | 2 | 0 | 0 | 0 |
+
+On the final split, candidate p50/p95 in ms was 5.550/6.352 for embedding,
+1.280/1.421 for dense search, 0.921/1.023 for snapshot load, 0.199/0.212
+for lexical scoring, 0.015/0.016 for fusion, 0.156/0.264 for filtering and
+0.017/0.024 for context formatting. Reranker construction with cached files
+after loading MiniLM took 32.86 ms. Reranking took 148.94/157.51 ms.
+One full test matrix used 24.02 process CPU seconds. Fixed, token and structure
+indexing took 595.68, 440.42 and 413.41 ms for 25, 31 and 31 chunks respectively.
+These single sequential builds include warmup effects.
+
+The host probe used Redis 8.0.5 and TinyLlama. Cache hit p50/p95 was 4.51/5.02
+and 4.77/5.42 ms by tenant (30 each). After changing RRF_K to 60, 30 warm
+misses took 375.81/521.07 ms including 357.21/503.21 ms for generation.
+The model omitted one of two facts despite retrieval of both passages.
+These host measurements are separate from the subsequent container checks.
+
+### Container acceptance
+
+The isolated local Compose project used the existing verified dependency and
+MiniLM layers plus the current Dockerfile application layers. Redis 7.4.9 and
+ChromaDB 0.5.3 had no host ports. Four app configurations ran as non-root on
+loopback with synthetic tenants and host Ollama TinyLlama. Fixed dense remains
+the default. BM25, hybrid and the optional cross-encoder are alternatives.
+
+The default, hybrid and BM25 requests each missed then hit their own cache
+for the same authenticated question. Two tenants retrieved separate manuals.
+The hybrid path found a table amount and paraphrased inspection day, rejected
+an absent identifier and read a synthetic unversioned chunk. Duplicate upload,
+owner-authorized internal deletion and recording a new revision during a Redis
+outage were verified. Recovery produced a miss followed by a hit.
+
+The optional model was mounted read-only. The loader checks the approved
+six-file manifest, disables remote code and accepts only local safetensors.
+An isolated Python process with Torch and Sentence Transformers already imported
+used 895484 KiB RSS before model initialization, 917704 KiB after loading and
+969792 KiB after scoring two passages. This is a sampled change, not peak memory.
+The reranked API and ordinary hybrid API had independent cache entries.
+Retrieval coverage does not measure generated-answer accuracy. None of these
+checks establishes distributed consistency or production capacity.
