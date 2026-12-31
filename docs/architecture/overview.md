@@ -775,3 +775,202 @@ was 860.3 MiB verified app, 569.3 MiB hybrid app, 138.4 MiB Chroma and
 6.3 MiB Redis. These are snapshots. No production load or capacity guarantee.
 Chroma's constructor still precedes its HTTP timeout adapter. All new test
 containers were stopped without removing resources.
+
+## Milestone 06 managed inference
+
+### Boundaries and migration
+
+The compatibility path uses the original five-rule router, a single configured
+provider, and the existing cache namespace. Its DIRECT decisions can answer
+general-looking document questions without retrieval. Prior to this change
+OpenAI used SDK 1.30.0 without a per-call output cap, Claude required an
+optional SDK and there was no Gemini adapter, tenant quota or provider policy.
+Legacy logging counted tokens but did not distinguish all estimates.
+Keep the historical answer and retrieval defaults. Use explicit document mode
+or enable ORCHESTRATION for safer handling. See [query options](../api/reference.md#post-query).
+
+- The current session and query permission are checked by tenant middleware
+  before service dependencies. Only its verified tenant ID selects policy.
+  A tenant entry, explicit mode, local_only true, ORCHESTRATION or CLOUD_ENABLED
+  forces the managed path. Omitting mode cannot bypass configured tenant rules.
+- Managed auto and document requests use MiniLM and the existing search and
+  grounding pipeline. Rules distinguish identifiers, numbers, tables, semantic
+  prompts, multiple facts, comparisons, summaries and ambiguous questions.
+  Table lookups consider table or CSV rows only. Unresolved questions abstain
+  or clarify. A comparison has no unrestricted synthesis path. Only explicit
+  general mode sends a free-text prompt without retrieval. Grounded-only
+  ANSWER_MODE settings reject general requests.
+- Use extraction whenever possible. A summary selects at most four supported
+  highlights matching requested terms from up to six candidate fields.
+  It omits conflicts and always labels the preview partial. A permitted model
+  can only permute existing IDs. The server renders all claims and citations.
+  Invalid ordering cannot introduce model prose. ANSWER_MODE=extract skips
+  even ranking. This does not validate open-domain summarization, guarantee
+  recall or detect all malicious assertions.
+- Legacy LLM_PROVIDER=openai or anthropic now fails startup. Migrate to a
+  server-managed deployment before enabling external inference. The old SDK
+  classes remain for source compatibility. Do not wire them directly into
+  application requests. Legacy Ollama uses a trusted local endpoint without
+  environment proxies. Managed local mode works without cloud keys even in
+  production. Existing legacy production placeholder validation remains.
+- Redis caches only deterministic managed results including safe abstentions.
+  The key includes the tenant, exact question, document revision, mode, policy,
+  deployment, server cloud flags, context map, output cap and the existing
+  retrieval, prompt and verifier fingerprint. Version managed-v2 separates
+  these entries from legacy results. Summaries, generation, fallback, degraded
+  retrieval and top-k overrides bypass writes. No generated model output can
+  be reused after an alias, price, model revision or policy change. The
+  existing Redis failure path continues without caching.
+
+### Provider selection and cost controls
+
+Use the following server settings for a local deployment. The example
+tenant ID must be replaced with an authenticated storage tenant ID.
+
+```dotenv
+ORCHESTRATION=true
+ANSWER_MODE=legacy
+SEARCH_MODE=legacy
+LLM_PROVIDER=ollama
+LLM_MODEL_NAME=tinyllama:latest
+LOCAL_MODEL=tinyllama:latest
+LOCAL_REQUESTS=100
+LLM_TIMEOUT_SECONDS=30
+INFERENCE_OUTPUT=256
+BREAKER_SECONDS=30
+CLOUD_ENABLED=false
+CLOUD_DOCUMENTS=false
+CLOUD_CONTEXTS={}
+PRICES_USD={}
+TENANT_INFERENCE={"tnt_example":{"deployment":"ollama/tinyllama:latest","requests":8,"timeout":20,"extract_fallback":true}}
+```
+
+The capability registry permits exactly one configured deployment per tenant
+and no cross-provider retries. Local discovery reads tags and digest over
+loopback or host.docker.internal, rejects remote tag metadata and never pulls
+weights. Trust and audit the local Ollama installation. Supported installed
+tags are tinyllama:latest (2048), mistral:latest (32768) and llama3:latest
+(8192). Managed calls cap context at 4096 with a conservative UTF-8 byte
+estimate plus output and 256 overhead. This is approximate. The default local
+tag minimizes memory, without claiming the highest answer quality. Larger
+models require an operator-selected deployment. No live GPU scheduler or
+learned quality ranking is present.
+
+ManagedProvider implements the existing LLMProvider and LLMResponse contract
+with bounded HTTPX REST requests, no redirects and no SDK retries. Text is
+supported across transports. Native JSON mode is requested only for Ollama.
+Cloud ranking asks for JSON text and validates locally. Streaming, tool calls,
+provider-specific reasoning settings and autonomous failover are disabled.
+The APIs consulted were [Ollama chat](https://docs.ollama.com/api/chat),
+[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
+[Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)
+and [Gemini generateContent](https://ai.google.dev/api/generate-content).
+Only local Ollama has live evidence here. Cloud credentials were not inspected.
+
+For an independently approved synthetic cloud trial, configure CLOUD_CONTEXTS
+with an exact provider/model key and a verified integer context capacity.
+The identifiers are openai, anthropic and gemini. Inject CLOUD_KEYS as a
+server-only JSON mapping from provider to secret via a secret manager.
+Keep it out of tracked files, shell arguments, logs and Compose output.
+Set CLOUD_ENABLED and the specific tenant's cloud flag to true, select the
+same deployment and assign a positive requests limit. A local_only request
+blocks that deployment. Allow evidence only with CLOUD_DOCUMENTS enabled
+and every selected document ID explicitly listed in that tenant's
+synthetic_documents. Only canonical claims with local IDs leave this path.
+Never designate historical or private records. The allowlist depends on
+operator classification. General prompts can contain sensitive user text.
+No automatic content redaction is implied.
+
+The smaller tenant/server timeout bounds provider work after retrieval.
+No automatic retries occur. Timeouts, connection failures, rate limiting,
+server and unavailable-model errors open a per-tenant deployment circuit
+for BREAKER_SECONDS. The next request after expiry can probe recovery.
+A permitted fallback returns server extracts only. General requests fail
+explicitly. The lock reserves one request before provider work, including
+discovery. Attempts remain spent even on failure, so uncertain billing cannot
+trigger a free retry. Counters are process-local, shared across deployment
+changes for the tenant, reset on restart and are not a distributed monetary
+budget. Use only one worker for these experimental limits. Do not use them
+as a hard dollar ceiling. There is no guaranteed maximum provider bill.
+
+Token usage uses reported fields when present, including Anthropic cache
+input and Gemini total less prompt for output. Missing fields use a labelled
+byte heuristic. Failed transmissions may have unknown usage. For a known
+exact returned deployment only, PRICES_USD accepts input_per_million,
+output_per_million, an HTTPS source and ISO effective date. No default
+rates are supplied. An absent or future rate, local call or estimated count yields null cost.
+Zero cloud counts for nonempty text are treated as estimates. Configure an
+exact model ID that the provider returns unchanged. A different reported ID
+(including a resolved alias) fails verification after transmission. The
+reservation stays spent and no cost is inferred. Estimates assume uniform rates,
+exclude special tiers, and are not invoices. Hardware and energy costs
+remain external. Logs record request counts, usage source, latency and
+categories without prompt bodies.
+
+### Routing evaluation and reproducibility
+
+Run the following commands with installed MiniLM and HF_HUB_OFFLINE=1.
+
+```text
+python -m scripts.evaluate_routing dev
+python -m scripts.evaluate_routing val
+python -m scripts.evaluate_routing test
+python -m pytest tests/integration/test_orchestration.py
+```
+
+Each split uses six new synthetic passages and twenty cases with shared
+templates, different entities and values. The author saw the labels. These
+are small, template-related regression fixtures with real embeddings and ephemeral Chroma,
+mock Redis, fake HTTP responses and no paid requests. Each scenario starts
+with fresh limits. The development run initially missed a table query and
+a general question. Table handling was corrected before validation. No
+Milestone 05 final data was used. No policy was tuned on the final split.
+The 19/20 path and intent scores do not measure general answer accuracy.
+Cloud contract tests use mock HTTP transports only.
+
+| Split | Intent correct | Path correct | Mean service ms | Estimated fixture tokens |
+|---|---:|---:|---:|---:|
+| Development rerun |19/20|19/20|10.82|159|
+| Validation rerun |19/20|19/20|10.83|158|
+| Final |19/20|19/20|14.83|159|
+
+Each split had one general question in auto mode kept on the document path.
+This is a false rejection of a general request. There were zero document
+requests sent to DIRECT out of 18 and zero forbidden cloud calls in 20.
+Eight evidence-bearing tasks had the expected status and exact value set,
+including one partial and one conflict. All ten required values were present.
+No rejections among those eight, no answers on five negative or ambiguous
+cases, 25/25 valid source references and zero unsupported claims among those
+25 against the synthetic whitelist. Four of four forced fallback scenarios
+returned citations. Three mock generations per split, zero calls on the 16
+cases requiring no model generation under the scoring rule. Mock token
+estimates and response times do not measure cloud quality or spend.
+
+### Isolated verification
+
+Use a fresh project matching rag06 plus 4-32 lowercase letters or digits,
+a dedicated PLATFORM_ENV_FILE, development mode, disabled registration,
+the local settings above with LOCAL_REQUESTS=2, TENANT_INFERENCE={} and
+a free PLATFORM_PORT on loopback. Start local Ollama with TinyLlama installed.
+
+```text
+docker compose config --quiet
+docker compose up --build --wait -d
+python -m scripts.verify_orchestration
+docker compose stop
+```
+
+The verifier provisions two synthetic owners and temporarily stops only the
+test project's Redis. This run rebuilt application layers offline on the
+cached Milestone 05 runtime. It verified UID 999, internal Redis 7.4.9 and
+Chroma 0.5.3, host-only FastAPI, unauthorized and forged tenant denial,
+provider override rejection, cached abstention, upload invalidation, separate
+18 V and 72 V answers and quota denial (429). Warm TinyLlama general generation
+used 53 input and 22 output tokens in a 219 ms HTTP request. Summary ranking
+used 90 and 46 in 344 ms and failed ordering validation, yielding cited
+partial extracts. Two outage reads took 7875 and 7719 ms. Recovery produced
+a miss and then a hit. A second isolated container with no Ollama listener
+returned uncached facts, then circuit-open fallback and 503 for general mode.
+Sample memory was 576.7 MiB for the primary app, 569.1 MiB for the outage
+instance, 102 MiB for Chroma and 6.105 MiB for Redis. Ollama showed 694 MB
+on GPU. These snapshots are not capacity or concurrency guarantees.

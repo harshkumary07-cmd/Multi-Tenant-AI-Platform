@@ -122,7 +122,7 @@ Redis pool, embedding model) are singletons initialised once at startup.
 | Context assembly + budget | ✅ Implemented | 2000-token budget, threshold filtering |
 | AI Router Agent | ✅ Implemented | 5 deterministic rules |
 | RAG query pipeline | ✅ Implemented | embed → retrieve → assemble → prompt → LLM |
-| OpenAI LLM integration | ✅ Implemented | gpt-4o and compatible models |
+| Managed cloud adapters | Contract tested | OpenAI, Anthropic and Gemini. Live inference unverified. |
 | Ollama local LLM support | ✅ Implemented | Any model pulled via `ollama pull` |
 | Redis query caching | ✅ Implemented | Per-user TTL, auto-invalidation on upload |
 | Token usage tracking | ✅ Implemented | prompt + completion + total per response |
@@ -578,8 +578,8 @@ pip install -r requirements-dev.txt
 # 5. Create your environment file
 cp .env.example .env
 # Open .env and set at minimum:
-#   LLM_API_KEY=sk-...       (for OpenAI)
-#   LLM_PROVIDER=openai      (or ollama for local)
+#   ORCHESTRATION=true       (opt in to managed document routing)
+#   CLOUD_ENABLED=false      (local inference only)
 
 # 6. Start ChromaDB (separate terminal)
 chroma run --host localhost --port 8001
@@ -777,9 +777,10 @@ and `OLLAMA_BASE_URL` with Docker service names automatically.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `LLM_API_KEY` | `changeme` | **Yes (prod)** | OpenAI API key (`sk-...`). App starts with `changeme` but production startup validation rejects it. |
-| `LLM_PROVIDER` | `local` | No | `openai` · `ollama` · `local` |
-| `LLM_MODEL_NAME` | `gpt-4o` | No | Model identifier. OpenAI: `gpt-4o`, `gpt-4o-mini`. Ollama: `mistral`, `llama3`, etc. |
+| `LLM_API_KEY` | `changeme` | Legacy production | Managed mode needs no cloud credentials for local use. |
+| `LLM_PROVIDER` | `local` | No | Compatibility stub or `ollama`. Direct cloud configuration is blocked. |
+| `ORCHESTRATION` | `false` | No | [Managed routing, tenant permissions and quotas](docs/architecture/overview.md#milestone-06-managed-inference) |
+| `LLM_MODEL_NAME` | `gpt-4o` | No | Compatibility model. Set an installed local tag when using Ollama. Managed routing uses LOCAL_MODEL and tenant deployment settings. |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | No | Ollama server URL. Docker: `http://host.docker.internal:11434` |
 | `LLM_TIMEOUT_SECONDS` | `30` | No | Max seconds to wait for LLM response |
 | `APP_ENV` | `development` | No | `development` (Swagger UI enabled) · `production` (Swagger disabled) |
@@ -1281,7 +1282,7 @@ The following table maps each assignment requirement to the implementation:
 | **Monitoring** | Token usage tracked per response, pipeline stage latency in logs | ✅ Complete |
 | **Error handling** | Domain exception hierarchy, HTTP mapping middleware, structured error bodies | ✅ Complete |
 | **Dockerized deployment** | docker-compose.yml, three services, health checks, named volumes | ✅ Complete |
-| **Bonus: Multi-LLM support** | OpenAI (gpt-4o), Ollama (any local model), LocalProvider (dev/CI) | ✅ Complete |
+| **Bonus: Multi-LLM support** | Managed cloud contracts, allowlisted Ollama models, LocalProvider (dev/CI) | ✅ Complete |
 | **Bonus: Cost tracking** | `token_usage` (prompt + completion + total) on every query response | ✅ Complete |
 | **Bonus: Async processing** | Not implemented — upload pipeline is synchronous | ❌ Not implemented |
 
@@ -1309,10 +1310,9 @@ understood before using the platform in a real production context:
    physical separation. At very large scale (millions of vectors), per-tenant
    collections would be more performant.
 
-5. **Anthropic provider not fully wired.** The `AnthropicProvider` class is
-   implemented, but the `anthropic` package is not in `requirements.txt`. Adding
-   it requires uncommenting the package and adding `LLM_PROVIDER=anthropic`
-   support to the factory.
+5. **Cloud inference is unverified.** Managed OpenAI, Anthropic and Gemini
+   transports use HTTPX. Contract tests use synthetic responses. Cloud routing
+   requires explicit server and tenant permissions and an approved quota.
 
 6. **Single-instance identity storage.** SQLite serializes session updates. There is no
    public role administration, password recovery or multi-workspace selector.

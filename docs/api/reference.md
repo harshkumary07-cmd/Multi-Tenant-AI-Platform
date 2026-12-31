@@ -114,6 +114,32 @@ Submit a natural language query.
 - `query`: 1–2000 characters (required)
 - `top_k`: 1–20 (optional, overrides `RETRIEVAL_TOP_K` setting)
 
+**Managed query options**
+
+`mode` accepts `document`, `auto` or `general`. Explicit mode or
+`local_only: true` activates managed routing. Omit both to retain compatibility
+where server and tenant settings allow it. Only explicit general mode permits
+managed DIRECT. It sends the question without retrieved evidence, returns
+`general` and cannot be used with a grounded-only ANSWER_MODE. A general
+question can itself contain private text. Keep local_only true for such input.
+Clients cannot set providers, URLs, models, keys, budgets or permissions.
+
+```json
+{"query":"What is Solar voltage?","mode":"document","local_only":true}
+```
+
+Managed responses add `execution` with intent, path, optional provider,
+model and revision, fallback category, usage_source (none, reported,
+estimate or unknown), requests, generation_ms and nullable estimated_usd.
+Null execution denotes compatibility mode. Consult token_usage and cache_hit
+alongside these fields. A failed call with unknown usage can show zero token
+counters. A zero counter is not evidence of zero billing. For summaries,
+`ranked_highlights` orders server-selected facts. Always display partial status.
+HTTP 403 covers forbidden inference, 422 invalid policy overrides or oversized
+context, 429 exhausted request quota or upstream throttling, 502 invalid
+generation, 503 unavailable providers or open circuits and 504 deadlines.
+A permitted document fallback can return 200 with an explicit fallback category.
+
 **Answer policy**
 
 The server selects `ANSWER_MODE`. Requests cannot override it. The existing fields
