@@ -9,13 +9,7 @@ then sentence boundaries (\n), then clause boundaries (. ), then word
 boundaries ( ), and finally character boundaries as a last resort. This
 priority order preserves semantic coherence within chunks.
 
-Chunk size is measured in characters, not tokens, for performance.
-The configured CHUNK_SIZE_TOKENS value is treated as approximately
-equal to characters at a 1:1 ratio for the all-MiniLM-L6-v2 model
-(which uses subword tokenisation -- 512 tokens ≈ 400-600 characters
-for typical English text). For production workloads with precise token
-budgets, replace the character splitter with a tiktoken-based splitter
-in Module 6.
+Fixed mode counts characters. Advanced modes count MiniLM subwords.
 
 Chunk minimum length:
     Chunks shorter than MIN_CHUNK_LENGTH characters after stripping
@@ -24,9 +18,13 @@ Chunk minimum length:
     the vector store without providing meaningful retrieval signal.
 """
 
+from collections.abc import Iterator
+from typing import Any
+
+from app.config.settings import Settings
 from app.logging.logger import get_logger
 from app.models.chunk import Chunk
-from app.models.exceptions import EmptyDocumentError
+from app.models.exceptions import EmptyDocumentError, FileTooLargeError
 from app.vectorstore.tenant import build_chunk_id
 
 logger = get_logger(__name__)
@@ -80,8 +78,7 @@ def chunk_text(
 
     if chunk_overlap >= chunk_size:
         raise ValueError(
-            f"chunk_overlap ({chunk_overlap}) must be less than "
-            f"chunk_size ({chunk_size})."
+            f"chunk_overlap ({chunk_overlap}) must be less than " f"chunk_size ({chunk_size})."
         )
 
     splitter = RecursiveCharacterTextSplitter(
@@ -136,3 +133,66 @@ def chunk_text(
         )
 
     return chunks
+
+
+def passages(text: str, kind: str, s: Settings, model: Any) -> Iterator[str]:
+    """Yield original text slices, including repeated table column labels."""
+    tokenizer = model.tokenizer
+    limit = min(s.PASSAGE_TOKENS, model.max_seq_length - tokenizer.num_special_tokens_to_add())
+    if limit <= s.PASSAGE_OVERLAP:
+        raise ValueError("Insufficient tokenizer budget")
+
+    def offsets(value: str) -> list[tuple[int, int]]:
+        return list(
+            tokenizer(
+                value,
+                add_special_tokens=False,
+                return_offsets_mapping=True,
+                truncation=False,
+                verbose=False,
+            )["offset_mapping"]
+        )
+
+    def split(value: str) -> Iterator[str]:
+        spans = offsets(value)
+        start = 0
+        while start < len(spans):
+            end = min(start + limit, len(spans))
+            left = spans[start][0] if start else 0
+            if end < len(spans):
+                for sep in ["\n\n", "\n", ". ", " "] if s.CHUNK_STRATEGY == "structure" else [" "]:
+                    pos = value.rfind(sep, spans[start + limit // 2][0], spans[end][0])
+                    if pos >= 0:
+                        while end > start + 1 and spans[end - 1][0] > pos:
+                            end -= 1
+                        break
+            while True:
+                right = spans[end][0] if end < len(spans) else len(value)
+                piece = value[left:right].strip()
+                if len(offsets(piece)) <= limit:
+                    break
+                end -= 1
+                if end <= start:
+                    raise ValueError("Unsplittable passage")
+            if piece:
+                yield piece
+            if end == len(spans):
+                break
+            start = max(start + 1, end - s.PASSAGE_OVERLAP)
+
+    if kind != "table" or s.CHUNK_STRATEGY != "structure":
+        yield from split(text)
+        return
+    header, *rows = text.splitlines()
+    group = header
+    for row in rows:
+        if len(offsets(group + "\n" + row)) <= limit:
+            group += "\n" + row
+            continue
+        if group != header:
+            yield group
+        group = header + "\n" + row
+        if len(offsets(group)) > limit:
+            raise FileTooLargeError("Table row and header exceed passage budget")
+    if group != header or not rows:
+        yield from split(group)

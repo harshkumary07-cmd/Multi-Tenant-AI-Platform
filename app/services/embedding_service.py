@@ -73,6 +73,9 @@ def initialise_embedding_model(model_name: str) -> None:
         test_output = _model.encode(["warmup"], normalize_embeddings=True)
         dimension = len(test_output[0]) if hasattr(test_output[0], "__len__") else test_output.shape[1]
 
+        if model_name == "all-MiniLM-L6-v2" and dimension != 384:
+            _model = None
+            raise EmbeddingFailedError("MiniLM dimension mismatch")
         logger.info(
             "embedding model loaded",
             extra={
@@ -194,6 +197,10 @@ def embed_single(text: str) -> list[float]:
     """
     model = get_embedding_model()
     try:
+        if isinstance(model.max_seq_length, int) and len(
+            model.tokenizer(text, truncation=False, verbose=False)["input_ids"]
+        ) > model.max_seq_length:
+            logger.warning("Query exceeds the dense model window. Dense encoding uses the prefix.")
         raw = model.encode([text], normalize_embeddings=True, show_progress_bar=False)
         return _to_float_list(raw[0])
     except Exception as exc:

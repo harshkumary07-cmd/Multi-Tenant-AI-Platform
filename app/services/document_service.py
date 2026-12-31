@@ -39,6 +39,7 @@ import io
 import json
 import threading
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Literal
@@ -58,8 +59,8 @@ from app.rag.parsers.csv_parser import parse_csv
 from app.rag.parsers.pdf_parser import Extraction, parse_pdf
 from app.repositories.chroma_repository import ChromaRepository
 from app.services.auth_service import AuthService
-from app.services.chunking_service import chunk_text
-from app.services.embedding_service import embed_chunks
+from app.services.chunking_service import chunk_text, passages
+from app.services.embedding_service import embed_chunks, get_embedding_model
 from app.vectorstore.tenant import build_chunk_id
 
 if TYPE_CHECKING:
@@ -300,19 +301,36 @@ class DocumentService:
                                 meta["table_rows"] = len(e.rows)
                             units.append((e.text, meta))
                 else:
-                    units.append((parsed, {"page_number": 1, "method": "native"}))
+                    units.append(
+                        (
+                            parsed,
+                            {"page_number": 1, "method": "native", "element_kind": "paragraph"},
+                        )
+                    )
             tracker.checkpoint("parse")
             chunks: list[Chunk] = []
+            parts: Iterator[Chunk]
             for text, metadata in units:
-                for chunk in chunk_text(
-                    text,
-                    doc_id,
-                    user_id,
-                    filename,
-                    self._settings.CHUNK_SIZE_TOKENS,
-                    self._settings.CHUNK_OVERLAP_TOKENS,
-                    min_length=1,
-                ):
+                if limits.CHUNK_STRATEGY != "fixed":
+                    parts = (
+                        Chunk("", doc_id, user_id, filename, 0, value)
+                        for value in passages(
+                            text, str(metadata["element_kind"]), limits, get_embedding_model()
+                        )
+                    )
+                else:
+                    parts = iter(
+                        chunk_text(
+                            text,
+                            doc_id,
+                            user_id,
+                            filename,
+                            self._settings.CHUNK_SIZE_TOKENS,
+                            self._settings.CHUNK_OVERLAP_TOKENS,
+                            min_length=1,
+                        )
+                    )
+                for chunk in parts:
                     chunk.chunk_index = len(chunks)
                     chunk.chunk_id = build_chunk_id(doc_id, len(chunks))
                     chunk.provenance = metadata.copy()
@@ -328,6 +346,10 @@ class DocumentService:
                         "fingerprint": fingerprint,
                         "file_type": file_type,
                         "parser": "adaptive-v1",
+                        "index_schema": 2,
+                        "chunk_strategy": limits.CHUNK_STRATEGY,
+                        "chunk_config": f"v1:{limits.CHUNK_SIZE_TOKENS}:{limits.CHUNK_OVERLAP_TOKENS}:{limits.PASSAGE_TOKENS}:{limits.PASSAGE_OVERLAP}",
+                        "embedding_model": limits.EMBEDDING_MODEL_NAME,
                         "page_count": page_count,
                         "total_chunks": len(chunks),
                         "warnings": json.dumps(warnings),

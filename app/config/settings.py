@@ -189,6 +189,16 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Retrieval (used in Module 6)
     # ------------------------------------------------------------------
+    CHUNK_STRATEGY: Literal["fixed", "token", "structure"] = "fixed"
+    PASSAGE_TOKENS: int = Field(default=128, ge=64, le=254)
+    PASSAGE_OVERLAP: int = Field(default=12, ge=0, le=32)
+    SEARCH_MODE: Literal["legacy", "dense", "bm25", "hybrid"] = "legacy"
+    SEARCH_FLOOR: float = Field(default=0.0, ge=0.0, le=1.0)
+    SEARCH_DEPTH: int = Field(default=20, ge=5, le=80)
+    RRF_K: int = Field(default=10, ge=1, le=100)
+    EVIDENCE_COVERAGE: float = Field(default=0.0, ge=0, le=1)
+    RERANK_MINIMUM: float = Field(default=0.0, ge=0.0, le=1.0)
+    LOCAL_RERANKER: str = ""
     RETRIEVAL_TOP_K: int = Field(
         default=5,
         description=(
@@ -348,6 +358,15 @@ def validate_startup_config(settings: Settings) -> None:
     from app.models.exceptions import ConfigurationError
 
     errors: list[str] = []
+
+    if settings.RERANK_MINIMUM and (
+        not settings.LOCAL_RERANKER or settings.SEARCH_MODE == "legacy"
+    ):
+        errors.append("RERANK_MINIMUM requires an active local reranker")
+    if settings.EMBEDDING_MODEL_NAME != "all-MiniLM-L6-v2" and (
+        settings.SEARCH_MODE != "legacy" or settings.CHUNK_STRATEGY != "fixed"
+    ):
+        errors.append("Advanced retrieval requires all-MiniLM-L6-v2")
 
     # ------------------------------------------------------------------
     # Authentication, collection namespace and CORS
