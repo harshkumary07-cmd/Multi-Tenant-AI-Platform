@@ -57,8 +57,9 @@ class ChromaRepository:
     No method has a default value for user_id.
     """
 
-    def __init__(self, collection: Collection) -> None:
+    def __init__(self, collection: Collection, model: str = "all-MiniLM-L6-v2") -> None:
         self._collection = collection
+        self._model = model
 
     # ------------------------------------------------------------------
     # Write
@@ -190,6 +191,8 @@ class ChromaRepository:
                 or not metadata.get(DOC_ID_FIELD)
             ):
                 continue
+            if metadata.get("embedding_model", "all-MiniLM-L6-v2") != self._model:
+                raise VectorStoreError("Incompatible embedding model in collection")
             score = float(1.0 - distance)
             chunk_results.append(
                 ChunkResult(
@@ -318,6 +321,53 @@ class ChromaRepository:
             return None
         except Exception as exc:
             raise VectorStoreError("Duplicate lookup failed") from exc
+
+    def lexical_snapshot(self, user_id: str, vector: list[float], model: str) -> list[ChunkResult]:
+        """Bounded read on cache miss. Never compute statistics across tenants."""
+        try:
+            raw = self._collection.get(
+                where={USER_ID_FIELD: {"$eq": user_id}},
+                limit=1025,
+                include=["documents", "metadatas", "embeddings"],
+            )
+            if len(raw["ids"]) > 1024:
+                raise ValueError("Tenant exceeds lexical budget")
+            out = []
+            for key, text, m, v in zip(
+                raw["ids"], raw["documents"], raw["metadatas"], raw["embeddings"], strict=True
+            ):
+                if (
+                    not key.startswith(user_id + ":")
+                    or m[USER_ID_FIELD] != user_id
+                    or not isinstance(m[DOC_ID_FIELD], str)
+                    or not m[DOC_ID_FIELD].strip()
+                    or not isinstance(m[SOURCE_FIELD], str)
+                    or not m[SOURCE_FIELD].strip()
+                    or not isinstance(m[CHUNK_INDEX_FIELD], int)
+                    or isinstance(m[CHUNK_INDEX_FIELD], bool)
+                    or m[CHUNK_INDEX_FIELD] < 0
+                    or not isinstance(text, str)
+                    or not text.strip()
+                    or m.get("embedding_model", "all-MiniLM-L6-v2") != model
+                    or len(v) != len(vector)
+                ):
+                    raise ValueError("Incompatible snapshot")
+                score = sum(float(a) * b for a, b in zip(v, vector, strict=True))
+                out.append(
+                    ChunkResult(
+                        key.removeprefix(user_id + ":"),
+                        m[DOC_ID_FIELD],
+                        m[SOURCE_FIELD],
+                        int(m[CHUNK_INDEX_FIELD]),
+                        text,
+                        max(-1.0, min(1.0, score)),
+                        m.get("page_number"),
+                        m.get("element_kind"),
+                    )
+                )
+            return out
+        except Exception as exc:
+            raise VectorStoreError("Tenant lexical snapshot unavailable") from exc
 
     def document_revision(self, user_id: str) -> str:
         """Fingerprint immutable chunk IDs. Uploads always allocate fresh document IDs."""

@@ -119,7 +119,7 @@ class CachedQueryService:
         # ------------------------------------------------------------------
         # Step 3: Write to cache
         # ------------------------------------------------------------------
-        if top_k is None:
+        if top_k is None and result.cacheable:
             self._cache.set_result(user_id, cache_query, result)
         tracker.checkpoint("cache_write")
 

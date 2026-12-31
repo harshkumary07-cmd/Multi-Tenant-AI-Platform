@@ -45,6 +45,7 @@ from app.rag.prompt_builder import build_messages
 from app.repositories.chroma_repository import ChromaRepository
 from app.services.embedding_service import embed_single
 from app.services.llm_service import LLMProvider
+from app.services.retrieval import retrieve
 
 logger = get_logger(__name__)
 
@@ -153,11 +154,16 @@ class QueryService:
         # ------------------------------------------------------------------
         # Stage 2: Retrieve similar chunks (tenant-isolated)
         # ------------------------------------------------------------------
-        raw_chunks = self._repository.search_chunks(
-            user_id=user_id,
-            query_embedding=query_embedding,
-            top_k=effective_top_k,
-        )
+        advanced = getattr(self._settings, "SEARCH_MODE", "legacy") in ("dense", "bm25", "hybrid")
+        diagnostics: dict[str, float] = {}
+        if advanced:
+            raw_chunks = retrieve(
+                self._repository, user_id, query_text, query_embedding, self._settings, effective_top_k, diagnostics
+            )
+        else:
+            raw_chunks = self._repository.search_chunks(
+                user_id=user_id, query_embedding=query_embedding, top_k=effective_top_k
+            )
         tracker.checkpoint("retrieve")
         chunks_retrieved = len(raw_chunks)
 
@@ -177,8 +183,11 @@ class QueryService:
         try:
             assembled = assemble_context(
                 chunks=raw_chunks,
-                threshold=self._settings.RETRIEVAL_CONFIDENCE_THRESHOLD,
+                threshold=-1.0 if advanced else self._settings.RETRIEVAL_CONFIDENCE_THRESHOLD,
+                preserve_order=advanced,
             )
+            if not assembled.chunks_used:
+                raise NoRelevantChunksError("No passage fits context budget")
             tracker.checkpoint("assemble_context")
         except NoRelevantChunksError as exc:
             tracker.checkpoint("assemble_context")
@@ -206,6 +215,7 @@ class QueryService:
                 token_usage=TokenUsage.zero(),
                 latency_ms=total_ms,
                 no_result_reason=str(exc.message),
+                cacheable="degraded" not in diagnostics,
             )
 
         # ------------------------------------------------------------------
@@ -247,6 +257,7 @@ class QueryService:
             query=query_text,
             user_id=user_id,
             answer=llm_response.content,
+            cacheable="degraded" not in diagnostics,
             sources=assembled.sources,
             route="RETRIEVE",
             chunks_retrieved=chunks_retrieved,

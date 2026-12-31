@@ -120,6 +120,9 @@ class QueryResult:
         default_factory=lambda: datetime.now(tz=UTC)
     )
 
+    # Request-local cache admission. Never returned in the public API.
+    cacheable: bool = True
+
     @property
     def has_answer(self) -> bool:
         """Return True if the query produced an answer."""

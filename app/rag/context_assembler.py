@@ -7,19 +7,13 @@ into a structured context string ready for prompt construction.
 Responsibilities:
     1. Filter: discard chunks below the confidence threshold
     2. Sort:   order remaining chunks by score descending (most relevant first)
-    3. Budget: enforce a character limit so the LLM context window is never exceeded
+    3. Budget: enforce a character limit for the assembled excerpts
     4. Format: produce a labelled context string with chunk source headers
     5. Deduplicate: build a SourceReference list with one entry per document
 
-Character budget vs token budget:
-    Exact token counting requires tiktoken (listed as a future dependency).
-    This module uses a character approximation: char_limit = token_budget * 4.
-    For typical English text chunked at 512 tokens, 1 token ≈ 4 characters.
-    This approximation is conservative -- it will never exceed the real token
-    limit, though it may under-use the budget by 10-20%.
-
-    When tiktoken is added, upgrade _char_budget() and token counting without
-    changing the public interface of this module.
+Character budget:
+    Four characters per token is a heuristic. Actual provider tokenization
+    can exceed the estimate. Advanced results preserve retrieval rank.
 
 Context format (each included chunk):
     [Source: {filename}, chunk {index}]
@@ -136,6 +130,7 @@ def assemble_context(
     chunks: list[ChunkResult],
     threshold: float,
     token_budget: int = DEFAULT_CONTEXT_TOKEN_BUDGET,
+    preserve_order: bool = False,
 ) -> AssembledContext:
     """
     Filter, rank, budget, and format retrieved chunks into a context string.
@@ -183,7 +178,7 @@ def assemble_context(
         )
 
     # Step 2: Sort by score descending
-    ranked = sorted(passing, key=lambda c: c.score, reverse=True)
+    ranked = passing if preserve_order else sorted(passing, key=lambda c: c.score, reverse=True)
 
     # Step 3: Apply character budget
     char_limit = _char_budget(token_budget)

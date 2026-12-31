@@ -40,6 +40,7 @@ from app.services.cached_query_service import CachedQueryService
 from app.services.document_service import DocumentService
 from app.services.llm_service import LLMProvider, create_llm_provider
 from app.services.query_service import QueryService
+from app.services.retrieval import fingerprint
 from app.services.routed_query_service import RoutedQueryService
 from app.vectorstore.client import get_chroma_client, get_or_create_collection
 
@@ -86,7 +87,7 @@ def get_chroma_repository() -> ChromaRepository:
     settings = get_settings()
     client = get_chroma_client()
     collection = get_or_create_collection(client, settings.protected_collection)
-    return ChromaRepository(collection)
+    return ChromaRepository(collection, model=settings.EMBEDDING_MODEL_NAME)
 
 
 def get_cache_service() -> CacheService:
@@ -159,9 +160,10 @@ def get_cached_query_service() -> CachedQueryService:
     Cache failures are silent (handled inside CacheService).
     """
     repository = get_chroma_repository()
+    strategy = fingerprint(get_settings())
     return CachedQueryService(
         routed_service=get_routed_query_service(repository),
-        revision=repository.document_revision,
+        revision=lambda tenant: strategy + ":" + repository.document_revision(tenant),
         cache_service=get_cache_service(),
     )
 
