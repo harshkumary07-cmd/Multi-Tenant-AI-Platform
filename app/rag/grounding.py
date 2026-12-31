@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.models.chunk import ChunkResult
 from app.models.exceptions import VectorStoreError
@@ -290,3 +290,41 @@ def checked(content: str, decision: Decision) -> bool:
         }
     except (ValueError, TypeError, RecursionError):
         return False
+
+
+def highlights(tenant: str, rows: list[ChunkResult], question: str) -> Decision:
+    """A bounded fact preview. Keep conflicting values together or omit the group."""
+    assess(tenant, "", rows)  # check ownership before reading any spans
+    terms = set(words(question)) - {
+        "summary",
+        "summarize",
+        "summarise",
+        "overview",
+        "highlights",
+        "recap",
+        "report",
+        "uploaded",
+        "provide",
+        "brief",
+    }
+    chosen: list[Citation] = []
+    seen: set[str] = set()
+    for row in rows:
+        for fact in facts(row):
+            if terms and not terms.issubset(words(fact.entity) + words(fact.attribute)):
+                continue
+            question = f"{fact.entity} {fact.attribute}"
+            if question in seen:
+                continue
+            if len(seen) >= 6 or len(chosen) >= 4:
+                break
+            seen.add(question)
+            decision = assess(tenant, question, rows)
+            if decision.status != "answered" or len(decision.citations) != 1:
+                continue
+            c = decision.citations[0]
+            if c.claim == fact.claim:
+                chosen.append(replace(c, evidence_id=f"E{len(chosen)+1}"))
+    if not chosen:
+        return Decision("insufficient", [], [])
+    return Decision("partial", chosen, ["Fact highlights only. Full synthesis unavailable."])

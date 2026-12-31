@@ -302,3 +302,30 @@ class RouterAgent:
                 "routing_latency_ms": latency_ms,
             },
         )
+
+
+def classify(question: str, mode: str) -> str:
+    """Conservative managed routing. Only explicit general permits DIRECT."""
+    if mode == "general":
+        return "general"
+    q = _normalise(question)
+    if re.search(r"\b(compare|contrast|versus|vs|differences?)\b", q):
+        return "comparison"
+    if re.search(r"\b(summary|summari[zs]e|overview|highlights|recap)\b", q):
+        return "summary"
+    if re.search(r"\b(table|row|column|csv|spreadsheet)\b", q):
+        return "table"
+    if re.search(r"\b(and|both|also)\b|[&;]", q):
+        return "multi"
+    if re.search(r"\b(?:[a-z]+[-_]?\d+\w*|\d{3,}|identifier|id|sku)\b", q):
+        return "identifier"
+    if re.search(
+        r"\b(amount|price|rate|balance|weight|length|count|cost|how much|how many|percent|voltage)\b",
+        q,
+    ):
+        return "numeric"
+    if re.search(r"\b(explain|why|meaning|imply|describe|how|interpret)\b", q):
+        return "semantic"
+    if len(q.split()) < 2 or re.search(r"\b(it|that|this|these|those)\b", q):
+        return "ambiguous"
+    return "fact"

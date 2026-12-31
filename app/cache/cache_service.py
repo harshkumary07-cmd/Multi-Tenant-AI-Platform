@@ -49,7 +49,7 @@ from typing import Any
 import redis
 
 from app.logging.logger import get_logger
-from app.models.query_result import Citation, QueryResult, SourceReference, TokenUsage
+from app.models.query_result import Citation, Execution, QueryResult, SourceReference, TokenUsage
 
 logger = get_logger(__name__)
 
@@ -158,6 +158,7 @@ def _deserialise_result(data: str) -> QueryResult:
         answer_status=raw.get("answer_status", "unverified"),
         citations=[Citation(**item) for item in raw.get("citations", [])],
         missing_information=raw.get("missing_information", []),
+        execution=Execution(**raw["execution"]) if raw.get("execution") else None,
         verification=raw.get("verification", "none"),
     )
 

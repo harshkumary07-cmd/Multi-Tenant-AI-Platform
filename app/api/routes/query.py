@@ -15,7 +15,6 @@ HTTP codes:
     504 Gateway Timeout      -- LLM provider timed out
 """
 
-
 from fastapi import APIRouter, Depends, Request
 
 from app.config.dependencies import get_cached_query_service, get_current_user_id
@@ -26,7 +25,7 @@ from app.schemas.query_response import (
     SourceReferenceSchema,
     TokenUsageSchema,
 )
-from app.services.cached_query_service import CachedQueryService
+from app.services.orchestration import Orchestrator
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -47,7 +46,7 @@ def submit_query(
     request: Request,
     body: QueryRequest,
     user_id: str = Depends(get_current_user_id),
-    service: CachedQueryService = Depends(get_cached_query_service),  # noqa: B008
+    service: Orchestrator = Depends(get_cached_query_service),  # noqa: B008
 ) -> QueryResponse:
     """
     Submit a natural language query for AI-powered answering.
@@ -69,8 +68,28 @@ def submit_query(
         user_id=user_id,
         query_text=body.query,
         top_k=body.top_k,
+        mode=body.mode,
+        local_only=body.local_only,
     )
 
+    if result.execution:
+        logger.info(
+            "managed query",
+            extra={
+                "event": "INFERENCE",
+                "path_kind": result.execution.path,
+                "provider": result.execution.provider,
+                "model": result.execution.model,
+                "calls": result.execution.requests,
+                "elapsed_ms": result.execution.generation_ms,
+                "cache_hit": result.cache_hit,
+                "prompt_tokens": result.token_usage.prompt_tokens,
+                "completion_tokens": result.token_usage.completion_tokens,
+                "usage_source": result.execution.usage_source,
+                "estimated_usd": result.execution.estimated_usd,
+                "fallback": result.execution.fallback,
+            },
+        )
     return QueryResponse(
         query=result.query,
         answer=result.answer,
@@ -99,4 +118,5 @@ def submit_query(
         citations=result.citations,
         missing_information=result.missing_information,
         verification=result.verification,
+        execution=result.execution,
     )

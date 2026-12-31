@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.models.query_result import Citation
+from app.models.query_result import Citation, Execution
 
 
 class SourceReferenceSchema(BaseModel):
@@ -80,3 +80,4 @@ class QueryResponse(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     verification: str = "none"
+    execution: Execution | None = None

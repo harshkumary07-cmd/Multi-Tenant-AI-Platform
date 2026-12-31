@@ -35,13 +35,15 @@ Dependency injection:
     QueryService with real dependencies.
 """
 
+import re
+
 from app.config.settings import Settings
 from app.logging.logger import get_logger
 from app.logging.timing import LatencyTracker
 from app.models.exceptions import LLMProviderError, NoRelevantChunksError
 from app.models.query_result import QueryResult, TokenUsage
 from app.rag.context_assembler import _build_sources, assemble_context
-from app.rag.grounding import assess, checked
+from app.rag.grounding import assess, checked, highlights
 from app.rag.grounding import messages as grounding_messages
 from app.rag.prompt_builder import build_messages
 from app.repositories.chroma_repository import ChromaRepository
@@ -77,6 +79,9 @@ class QueryService:
         user_id: str,
         query_text: str,
         top_k: int | None = None,
+        *,
+        overview: bool = False,
+        table_lookup: bool = False,
     ) -> QueryResult:
         """
         Execute the full RAG query pipeline for a user query.
@@ -192,7 +197,13 @@ class QueryService:
                 for r in raw_chunks
                 if advanced or r.score >= self._settings.RETRIEVAL_CONFIDENCE_THRESHOLD
             ]
-            decision = assess(user_id, query_text, rows)
+            question = query_text
+            if table_lookup:
+                rows = [r for r in rows if r.element_kind == "table" or r.method == "csv"]
+                question = re.sub(r"\b(table|csv|spreadsheet)\b", " ", question, flags=re.I)
+            decision = (
+                highlights(user_id, rows, question) if overview else assess(user_id, question, rows)
+            )
             citations = decision.citations
             used = {c.chunk_id for c in citations}
             supporting = [r for r in rows if r.chunk_id in used]

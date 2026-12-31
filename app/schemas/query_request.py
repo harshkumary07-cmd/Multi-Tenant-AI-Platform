@@ -5,7 +5,7 @@ Pydantic model for the POST /query request body.
 Validated at the API boundary before QueryService receives the query.
 """
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -26,6 +26,8 @@ class QueryRequest(BaseModel):
                 Range: 1-20.
     """
 
+    mode: Literal["auto", "document", "general"] | None = None
+    local_only: bool = Field(default=False, strict=True)
     query: Annotated[str, Field(min_length=1, max_length=2000)] = Field(
         description="Natural language query. 1-2000 characters.",
     )
@@ -33,6 +35,17 @@ class QueryRequest(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def reject_scope(cls, data: object) -> object:
+        if isinstance(data, dict) and {
+            "provider",
+            "model",
+            "deployment",
+            "cloud",
+            "cloud_enabled",
+            "budget",
+            "base_url",
+            "api_key",
+        }.intersection(data):
+            raise ValueError("Provider policy is server-managed")
         if isinstance(data, dict) and ("tenant_id" in data or "role" in data):
             raise ValueError("Scope cannot be supplied by the client")
         return data

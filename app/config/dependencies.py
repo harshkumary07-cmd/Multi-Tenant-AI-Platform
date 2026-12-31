@@ -35,10 +35,12 @@ from app.agents.router_agent import RouterAgent
 from app.cache.cache_service import CacheService
 from app.cache.redis_client import get_redis_client
 from app.config.settings import Settings, get_settings
+from app.models.exceptions import ConfigurationError
 from app.repositories.chroma_repository import ChromaRepository
 from app.services.cached_query_service import CachedQueryService
 from app.services.document_service import DocumentService
 from app.services.llm_service import LLMProvider, create_llm_provider
+from app.services.orchestration import Orchestrator
 from app.services.query_service import QueryService
 from app.services.retrieval import fingerprint
 from app.services.routed_query_service import RoutedQueryService
@@ -104,6 +106,8 @@ def get_cache_service() -> CacheService:
 def get_llm_provider() -> LLMProvider:
     """Return the configured LLM provider instance."""
     settings = get_settings()
+    if settings.LLM_PROVIDER in {"openai", "anthropic"}:
+        raise ConfigurationError("Cloud calls require managed policy")
     return create_llm_provider(
         provider_name=settings.LLM_PROVIDER,
         model_name=settings.LLM_MODEL_NAME,
@@ -152,19 +156,24 @@ def get_routed_query_service(repository: ChromaRepository | None = None) -> Rout
     )
 
 
-def get_cached_query_service() -> CachedQueryService:
+def get_cached_query_service() -> Orchestrator:
+    repository = get_chroma_repository()
+    cache = get_cache_service()
+    return Orchestrator(get_settings(), repository, cache, lambda: _legacy(repository, cache))
+
+
+def _legacy(repository: ChromaRepository, cache: CacheService) -> CachedQueryService:
     """
     Return the top-level query service used by the POST /query route.
 
     Wraps RoutedQueryService with Redis caching.
     Cache failures are silent (handled inside CacheService).
     """
-    repository = get_chroma_repository()
     strategy = fingerprint(get_settings())
     return CachedQueryService(
         routed_service=get_routed_query_service(repository),
         revision=lambda tenant: strategy + ":" + repository.document_revision(tenant),
-        cache_service=get_cache_service(),
+        cache_service=cache,
     )
 
 
