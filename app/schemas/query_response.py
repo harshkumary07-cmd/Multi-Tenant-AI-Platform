@@ -10,6 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.models.query_result import Citation
+
 
 class SourceReferenceSchema(BaseModel):
     """Source document cited in the query response."""
@@ -52,7 +54,7 @@ class QueryResponse(BaseModel):
     query: str = Field(description="Original query string.")
     answer: str | None = Field(
         default=None,
-        description="LLM-generated answer, or null if no relevant chunks found.",
+        description="Answer or null. Check answer_status and verification before use.",
     )
     sources: list[SourceReferenceSchema] = Field(
         default_factory=list,
@@ -62,7 +64,7 @@ class QueryResponse(BaseModel):
         description="Routing decision for this query.",
     )
     chunks_retrieved: int = Field(description="Chunks retrieved from ChromaDB.")
-    chunks_used: int = Field(description="Chunks passed to the LLM context.")
+    chunks_used: int = Field(description="Selected passages used by the answer path.")
     token_usage: TokenUsageSchema = Field(description="Token consumption.")
     latency_ms: int = Field(description="Total query latency in milliseconds.")
     no_result_reason: str | None = Field(
@@ -74,3 +76,7 @@ class QueryResponse(BaseModel):
         description="True if this result was served from Redis cache.",
     )
     timestamp: datetime = Field(description="UTC timestamp of query completion.")
+    answer_status: str = "unverified"
+    citations: list[Citation] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+    verification: str = "none"

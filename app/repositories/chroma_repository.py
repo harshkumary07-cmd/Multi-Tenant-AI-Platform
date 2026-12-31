@@ -203,6 +203,11 @@ class ChromaRepository:
                     text=str(text),
                     score=score,
                     page_number=int(metadata["page_number"]) if "page_number" in metadata else None,
+                    owner=user_id,
+                    table_rows=metadata.get("table_rows"),
+                    strategy=metadata.get("chunk_strategy"),
+                    method=metadata.get("method"),
+                    warnings=str(metadata.get("warnings", "[]")),
                     element_kind=str(metadata["element_kind"])
                     if "element_kind" in metadata
                     else None,
@@ -363,6 +368,11 @@ class ChromaRepository:
                         max(-1.0, min(1.0, score)),
                         m.get("page_number"),
                         m.get("element_kind"),
+                        table_rows=m.get("table_rows"),
+                        strategy=m.get("chunk_strategy"),
+                        owner=user_id,
+                        method=m.get("method"),
+                        warnings=str(m.get("warnings", "[]")),
                     )
                 )
             return out

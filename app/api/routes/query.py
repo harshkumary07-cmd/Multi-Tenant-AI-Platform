@@ -95,4 +95,8 @@ def submit_query(
         no_result_reason=result.no_result_reason,
         cache_hit=result.cache_hit,
         timestamp=result.timestamp,
+        answer_status=result.answer_status,
+        citations=result.citations,
+        missing_information=result.missing_information,
+        verification=result.verification,
     )

@@ -189,6 +189,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Retrieval (used in Module 6)
     # ------------------------------------------------------------------
+    ANSWER_MODE: Literal["legacy", "extract", "verified"] = "legacy"
     CHUNK_STRATEGY: Literal["fixed", "token", "structure"] = "fixed"
     PASSAGE_TOKENS: int = Field(default=128, ge=64, le=254)
     PASSAGE_OVERLAP: int = Field(default=12, ge=0, le=32)
@@ -372,6 +373,14 @@ def validate_startup_config(settings: Settings) -> None:
     # Authentication, collection namespace and CORS
     # ------------------------------------------------------------------
     ollama = urlsplit(settings.OLLAMA_BASE_URL)
+    if settings.ANSWER_MODE == "verified" and (
+        settings.LLM_PROVIDER != "ollama"
+        or ollama.hostname not in {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
+        or settings.LLM_MODEL_NAME not in {"tinyllama:latest", "mistral:latest", "llama3:latest"}
+        or ollama.scheme != "http"
+        or ollama.path not in ("", "/")
+    ):
+        errors.append("Verified generation requires local Ollama")
     if ollama.username is not None or ollama.query or ollama.fragment:
         errors.append("OLLAMA_BASE_URL must exclude credentials, query and fragment.")
     if settings.AUTH_IDLE_TIMEOUT_SECONDS > settings.AUTH_SESSION_TTL_SECONDS:

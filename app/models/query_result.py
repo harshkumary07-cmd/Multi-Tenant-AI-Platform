@@ -67,6 +67,21 @@ class TokenUsage:
 
 
 @dataclass(frozen=True)
+class Citation:
+    evidence_id: str
+    doc_id: str
+    source: str
+    chunk_id: str
+    page_number: int | None
+    element_kind: str | None
+    method: str | None
+    warnings: list[str]
+    quote: str
+    claim: str
+    table_header: str | None = None
+
+
+@dataclass(frozen=True)
 class QueryResult:
     """
     Result of a completed RAG query pipeline run.
@@ -116,12 +131,14 @@ class QueryResult:
     latency_ms: int
     no_result_reason: str | None = None
     cache_hit: bool = False
-    timestamp: datetime = field(
-        default_factory=lambda: datetime.now(tz=UTC)
-    )
+    timestamp: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
 
     # Request-local cache admission. Never returned in the public API.
     cacheable: bool = True
+    answer_status: str = "unverified"
+    citations: list[Citation] = field(default_factory=list)
+    missing_information: list[str] = field(default_factory=list)
+    verification: str = "none"
 
     @property
     def has_answer(self) -> bool:

@@ -98,6 +98,11 @@ class ChunkResult:
     score: float
     page_number: int | None = None
     element_kind: str | None = None
+    owner: str | None = None
+    method: str | None = None
+    warnings: str = "[]"
+    table_rows: int | None = None
+    strategy: str | None = None
 
     def is_above_threshold(self, threshold: float) -> bool:
         """

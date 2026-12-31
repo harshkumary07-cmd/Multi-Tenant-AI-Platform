@@ -38,13 +38,15 @@ Dependency injection:
 from app.config.settings import Settings
 from app.logging.logger import get_logger
 from app.logging.timing import LatencyTracker
-from app.models.exceptions import NoRelevantChunksError
+from app.models.exceptions import LLMProviderError, NoRelevantChunksError
 from app.models.query_result import QueryResult, TokenUsage
-from app.rag.context_assembler import assemble_context
+from app.rag.context_assembler import _build_sources, assemble_context
+from app.rag.grounding import assess, checked
+from app.rag.grounding import messages as grounding_messages
 from app.rag.prompt_builder import build_messages
 from app.repositories.chroma_repository import ChromaRepository
 from app.services.embedding_service import embed_single
-from app.services.llm_service import LLMProvider
+from app.services.llm_service import LLMProvider, OllamaProvider
 from app.services.retrieval import retrieve
 
 logger = get_logger(__name__)
@@ -158,7 +160,13 @@ class QueryService:
         diagnostics: dict[str, float] = {}
         if advanced:
             raw_chunks = retrieve(
-                self._repository, user_id, query_text, query_embedding, self._settings, effective_top_k, diagnostics
+                self._repository,
+                user_id,
+                query_text,
+                query_embedding,
+                self._settings,
+                effective_top_k,
+                diagnostics,
             )
         else:
             raw_chunks = self._repository.search_chunks(
@@ -178,6 +186,59 @@ class QueryService:
         )
 
         # ------------------------------------------------------------------
+        if getattr(self._settings, "ANSWER_MODE", "legacy") in ("extract", "verified"):
+            rows = [
+                r
+                for r in raw_chunks
+                if advanced or r.score >= self._settings.RETRIEVAL_CONFIDENCE_THRESHOLD
+            ]
+            decision = assess(user_id, query_text, rows)
+            citations = decision.citations
+            used = {c.chunk_id for c in citations}
+            supporting = [r for r in rows if r.chunk_id in used]
+            usage = TokenUsage.zero()
+            method = "extract" if citations else "none"
+            if self._settings.ANSWER_MODE == "verified" and citations:
+                prompt = grounding_messages(query_text, decision)
+                if prompt:
+                    if not isinstance(self._llm, OllamaProvider):
+                        raise LLMProviderError("Verified mode requires local Ollama")
+                    generated = self._llm.grounded(prompt)
+                    usage = generated.token_usage
+                    method = (
+                        "validated_copy"
+                        if checked(generated.content, decision)
+                        else "invalid_output_extract"
+                    )
+                else:
+                    method = "budget_extract"
+            answer = "\n".join(f"{c.claim} [{c.evidence_id}]" for c in citations)
+            if decision.status == "conflicting":
+                answer = "Conflicting evidence.\n" + answer
+            return QueryResult(
+                query=query_text,
+                user_id=user_id,
+                answer=answer or None,
+                sources=_build_sources(supporting),
+                route="RETRIEVE",
+                chunks_retrieved=len(raw_chunks),
+                chunks_used=len(supporting),
+                token_usage=usage,
+                latency_ms=tracker.total_ms(),
+                no_result_reason=None
+                if answer
+                else (
+                    "Please specify an entity and attribute."
+                    if decision.status == "ambiguous"
+                    else "Insufficient supporting evidence in your documents."
+                ),
+                answer_status=decision.status,
+                citations=citations,
+                missing_information=decision.missing,
+                verification=method,
+                cacheable="degraded" not in diagnostics
+                and method not in ("invalid_output_extract", "budget_extract"),
+            )
         # Stage 3: Filter, assemble context (handles NoRelevantChunksError)
         # ------------------------------------------------------------------
         try:

@@ -103,6 +103,8 @@ class RoutedQueryService:
         # ------------------------------------------------------------------
         # Step 1: Route the query
         # ------------------------------------------------------------------
+        if getattr(self._settings, "ANSWER_MODE", "legacy") in ("extract", "verified"):
+            return self._query_service.query(user_id=user_id, query_text=query_text, top_k=top_k)
         decision = self._router.decide(user_id=user_id, query_text=query_text)
         tracker.checkpoint("route")
 
@@ -162,6 +164,7 @@ class RoutedQueryService:
             answer=llm_response.content,
             sources=[],
             route="DIRECT",
+            answer_status="general",
             chunks_retrieved=0,
             chunks_used=0,
             token_usage=llm_response.token_usage,

@@ -32,6 +32,7 @@ Module 9 extension note:
     RoutedQueryService instances.
 """
 
+import hashlib
 from collections.abc import Callable
 
 from app.cache.cache_service import CacheService
@@ -89,7 +90,7 @@ class CachedQueryService:
         # Capture once before retrieval. A late writer cannot populate a newer revision.
         cache_query = query_text
         if top_k is None and self._revision is not None:
-            cache_query = f"{self._revision(user_id)}:{query_text}"
+            cache_query = f"{self._revision(user_id)}:{hashlib.sha256(query_text.encode()).hexdigest()}"
         cached = self._cache.get(user_id, cache_query) if top_k is None else None
         tracker.checkpoint("cache_lookup")
 

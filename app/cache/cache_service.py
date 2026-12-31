@@ -49,7 +49,7 @@ from typing import Any
 import redis
 
 from app.logging.logger import get_logger
-from app.models.query_result import QueryResult, SourceReference, TokenUsage
+from app.models.query_result import Citation, QueryResult, SourceReference, TokenUsage
 
 logger = get_logger(__name__)
 
@@ -155,6 +155,10 @@ def _deserialise_result(data: str) -> QueryResult:
         no_result_reason=raw.get("no_result_reason"),
         timestamp=timestamp,
         cache_hit=True,
+        answer_status=raw.get("answer_status", "unverified"),
+        citations=[Citation(**item) for item in raw.get("citations", [])],
+        missing_information=raw.get("missing_information", []),
+        verification=raw.get("verification", "none"),
     )
 
 

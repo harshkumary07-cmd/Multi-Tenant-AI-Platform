@@ -420,8 +420,13 @@ class OllamaProvider(LLMProvider):
         return "ollama"
 
     def generate(self, messages: list[Message]) -> LLMResponse:
-        start = time.monotonic()
+        return self._chat(messages, False)
 
+    def grounded(self, messages: list[Message]) -> LLMResponse:
+        return self._chat(messages, True)
+
+    def _chat(self, messages: list[Message], structured: bool) -> LLMResponse:
+        start = time.monotonic()
         # Use /api/chat for proper chat-style message handling
         url = f"{self._base_url}/api/chat"
 
@@ -432,8 +437,24 @@ class OllamaProvider(LLMProvider):
                     "model": self.model_name,
                     "messages": messages,
                     "stream": False,
+                    **(
+                        {
+                            "format": "json",
+                            "options": {
+                                "temperature": 0,
+                                "seed": 37,
+                                "num_ctx": 2048,
+                                "num_predict": 256,
+                            },
+                        }
+                        if structured
+                        else {}
+                    ),
                 },
-                timeout=httpx.Timeout(float(self.timeout_seconds), connect=min(5, self.timeout_seconds)),
+                trust_env=not structured,
+                timeout=httpx.Timeout(
+                    float(self.timeout_seconds), connect=min(5, self.timeout_seconds)
+                ),
             )
             response.raise_for_status()
             data = response.json()
@@ -444,16 +465,9 @@ class OllamaProvider(LLMProvider):
                 f"Check that Ollama is running at {self._base_url}."
             ) from exc
         except httpx.HTTPStatusError as exc:
-            raise LLMProviderError(
-                f"Ollama returned HTTP {exc.response.status_code}: "
-                f"{exc.response.text[:200]}"
-            ) from exc
+            raise LLMProviderError(f"Ollama returned HTTP {exc.response.status_code}") from exc
         except Exception as exc:
-            raise LLMProviderError(
-                f"Ollama request failed: {exc}. "
-                f"Ensure Ollama is reachable at {self._base_url} and "
-                f"model '{self.model_name}' is pulled."
-            ) from exc
+            raise LLMProviderError("Ollama request failed.") from exc
 
         latency_ms = int((time.monotonic() - start) * 1000)
 
@@ -467,7 +481,9 @@ class OllamaProvider(LLMProvider):
             # Fallback: some Ollama versions use "response" key
             content = data.get("response", "")
 
-        if not isinstance(content, str) or not content.strip():
+        if structured and not isinstance(content, str):
+            content=""
+        if not structured and (not isinstance(content, str) or not content.strip()):
             raise LLMProviderError("Ollama returned no generated text.")
 
         # Ollama reports token counts in eval_count / prompt_eval_count

@@ -15,6 +15,7 @@ from typing import Any
 from app.config.settings import Settings
 from app.models.chunk import ChunkResult
 from app.models.exceptions import VectorStoreError
+from app.rag import grounding
 from app.repositories.chroma_repository import ChromaRepository
 
 _STOP = set(
@@ -28,6 +29,7 @@ _MANIFEST = "b1608e3af556bdae8d716a1a206d930a4468e4a20a5c84347b88580e1b61990a"
 
 def fingerprint(s: Settings) -> str:
     keys = (
+        "ANSWER_MODE",
         "CHUNK_STRATEGY",
         "PASSAGE_TOKENS",
         "PASSAGE_OVERLAP",
@@ -52,7 +54,12 @@ def fingerprint(s: Settings) -> str:
     )
     payload = json.dumps([getattr(s, k) for k in keys])
     return hashlib.sha256(
-        ("retrieval-v2:router-v1:context-2000:" + _REVISION + payload).encode()
+        (
+            "retrieval-v2:router-v1:context-2000:ground-v1:schema2:verify2:seed37:temp0:ctx2048:out256:"
+            + grounding.INSTRUCTIONS
+            + _REVISION
+            + payload
+        ).encode()
     ).hexdigest()
 
 
