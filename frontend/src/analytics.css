@@ -1,0 +1,194 @@
+.analytics {
+  width: 92%;
+  max-width: 1060px;
+  padding-top: 26px;
+}
+.controls,
+.range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+.controls h1 {
+  margin-right: auto;
+}
+.controls label {
+  min-width: 0;
+  flex: 1 1 130px;
+  color: var(--soft);
+}
+.controls select {
+  display: block;
+  max-width: 100%;
+  background: var(--panel);
+  border: 1px solid #43506a;
+  padding: 10px;
+  border-radius: 9px;
+  min-height: 44px;
+  color: inherit;
+  font: inherit;
+}
+.tabs {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 14px;
+}
+.tile {
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 14px;
+  padding: 18px;
+}
+.analytics > .tile,
+.pairs,
+.kpis {
+  margin-top: 16px;
+}
+.tile h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+.tile h3:first-letter {
+  text-transform: uppercase;
+}
+.tile p,
+.range,
+.stamp,
+.bar {
+  font-size: 14px;
+}
+.tile strong {
+  font-size: clamp(21px, 2vw, 30px);
+  letter-spacing: -0.03em;
+}
+.tile pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pairs,
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.kpis {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.plot {
+  width: 100%;
+  height: auto;
+  max-height: 225px;
+  margin-top: 18px;
+}
+.bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 35% auto;
+  align-items: center;
+  gap: 12px;
+  margin: 7px 0;
+}
+.bar meter {
+  width: 100%;
+  height: 14px;
+}
+.bar meter::-webkit-meter-optimum-value {
+  background: var(--accent);
+}
+.range {
+  justify-content: space-between;
+}
+.analytics details {
+  margin-top: 5px;
+}
+.analytics summary {
+  color: #dae6fa;
+}
+@media (max-width: 660px) {
+  .pairs {
+    grid-template-columns: 1fr;
+  }
+  .kpis {
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+  }
+  .tile {
+    padding: 12px;
+  }
+  .controls button {
+    padding: 7px;
+  }
+  .tile p,
+  .range,
+  .bar {
+    font-size: 13px;
+  }
+  .controls h1 {
+    width: 100%;
+  }
+}
+@media (max-width: 540px) {
+  nav:has(button:nth-child(4)) button {
+    font-size: 11px;
+  }
+}
+
+.analytics .plot {
+  display: block;
+  max-width: 690px;
+  margin-inline: auto;
+}
+.analytics .range {
+  max-width: 690px;
+  margin-inline: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.analytics .bar span,
+.analytics code {
+  overflow-wrap: anywhere;
+}
+.analytics .timings {
+  overflow-x: auto;
+}
+.timings table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.timings th,
+.timings td {
+  text-align: right;
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.timings th:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 31vw;
+}
+.timings th[scope="row"] {
+  font-weight: 500;
+}
+.timings thead {
+  color: var(--accent);
+}
+.analytics :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (max-width: 540px) {
+  .timings table {
+    font-size: 12px;
+  }
+  .timings th,
+  .timings td {
+    padding: 8px 3px;
+  }
+  .analytics .range {
+    gap: 3px;
+    font-size: 11px;
+  }
+}

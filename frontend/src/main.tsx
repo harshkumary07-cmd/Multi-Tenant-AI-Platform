@@ -7,6 +7,7 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  ChartColumn,
   Layers,
   Library,
   MessagesSquare,
@@ -20,6 +21,7 @@ import { request, Failure, type Session, type Call, type Me } from "./api";
 import { Chat } from "./Chat";
 import { LibraryPage } from "./Library";
 import "./theme.css";
+import { Analytics } from "./Analytics";
 
 function Brand() {
   return (
@@ -223,7 +225,7 @@ function App() {
     </main>
   );
 }
-const pages = ["Workspace", "Documents", "Settings"];
+const pages = ["Workspace", "Documents", "Settings", "Analytics"];
 function Workspace({
   session,
   call,
@@ -241,7 +243,12 @@ function Workspace({
       <aside>
         <Brand />
         <nav>
-          {[MessagesSquare, Library, Settings2].map((Icon, i) => (
+          {[
+            MessagesSquare,
+            Library,
+            Settings2,
+            ...(me.role === "owner" ? [ChartColumn] : []),
+          ].map((Icon, i) => (
             <button
               key={i}
               aria-current={page === i ? "page" : undefined}
@@ -279,6 +286,7 @@ function Workspace({
         {page === 1 && (
           <LibraryPage call={call} me={me} changed={() => bump((x) => x + 1)} />
         )}
+        {page === 3 && me.role === "owner" && <Analytics call={call} />}
         {page === 2 && (
           <section className="page">
             <h1>Workspace settings</h1>
@@ -310,7 +318,7 @@ function Workspace({
                 <dt>Access</dt>
                 <dd>
                   Read, query{me.role !== "viewer" ? ", upload" : ""}
-                  {me.role === "owner" ? ", delete, logs" : ""}
+                  {me.role === "owner" ? ", delete, logs, analytics" : ""}
                 </dd>
               </div>
               <div>

@@ -1,12 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
-async function signIn(p: Page, ttl = 3600) {
+async function signIn(p: Page, ttl = 3600, role = "viewer") {
   await p.route("**/auth/login", (r) =>
     r.fulfill({ json: { access_token: "synthetic", expires_in: ttl } }),
   );
   await p.route("**/auth/me", (r) =>
     r.fulfill({
       json: {
-        role: "viewer",
+        role,
         tenant_id: "sandbox",
         user_id: "demo",
         general_enabled: true,
@@ -110,6 +110,7 @@ test("late answers cannot return after logout and reauthentication", async ({
   page: p,
 }) => {
   await signIn(p);
+  await expect(p.getByText("Analytics")).toHaveCount(0);
   const attack = "<img src=x onerror=alert(1)>.pdf";
   await p.route("**/documents?*", (r) =>
     r.fulfill({
@@ -152,4 +153,97 @@ test("late answers cannot return after logout and reauthentication", async ({
   await p.locator("nav").getByText("Workspace").click();
   await expect(p.locator("article")).toHaveCount(0);
   await expect(p.locator("textarea")).toHaveValue("");
+});
+
+test("owner filters, archive compatibility, outage and late analytics", async ({
+  page: p,
+}) => {
+  await signIn(p, 3600, "owner");
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  const sample = {
+    incomplete: true,
+    retention_limited: true,
+    drops_since_start: 0,
+    workload: "synthetic",
+    requests: 2,
+    seconds: 3600,
+    as_of: 3600,
+    latest: 200,
+    volume: Array(12).fill(0),
+    cache_n: 0,
+    hit_rate: null,
+    counts: { operation: { query: 2 }, model: { "<script>bad()</script>": 1 } },
+    totals: {},
+    latency: { query_ms: { n: 2, p95: 89 } },
+  };
+  await p.route("**/analytics?hours=*", async (r) => {
+    const hours = new URL(r.request().url()).searchParams.get("hours");
+    if (hours === "720") {
+      await pending;
+      await r.fulfill({ json: sample });
+      return;
+    }
+    if (hours === "168") {
+      await r.fulfill({ status: 503 });
+      return;
+    }
+    await r.fulfill({
+      json: hours === "1" ? sample : { ...sample, requests: 0 },
+    });
+  });
+  const run = {
+    run: "a",
+    task: "retrieval",
+    split: "final",
+    profile: "legacy",
+    n: 10,
+    metrics: { recall: 0.25 },
+  };
+  await p.route("**/analytics/evaluations", (r) =>
+    r.fulfill({
+      json: {
+        definitions: { recall: "Fraction" },
+        runs: [
+          run,
+          { ...run, run: "b", profile: "hybrid" },
+          { ...run, run: "c", split: "dev" },
+        ],
+      },
+    }),
+  );
+  await p.locator("nav").getByText("Analytics").click();
+  await expect(p.getByText(/No operations/)).toBeVisible();
+  const window = p.getByLabel("Time range");
+  await window.selectOption("1");
+  await expect(p.getByRole("alert")).toContainText("Retention");
+  await expect(p.getByRole("columnheader", { name: "Samples" })).toBeVisible();
+  await expect(p.getByText("89 ms", { exact: true })).toBeVisible();
+  await expect(p.getByText("n=2", { exact: true })).toBeVisible();
+  await p.getByText("Models", { exact: true }).click();
+  await expect(p.getByText(/Estimated spend Unknown/)).toBeVisible();
+  await expect(p.locator(".analytics script")).toHaveCount(0);
+  await window.selectOption("168");
+  await expect(p.getByRole("alert")).toBeVisible();
+  await p.getByText("Evaluations", { exact: true }).click();
+  await p.getByLabel("Run", { exact: true }).selectOption("b");
+  await p.getByLabel("Compare with").selectOption("a");
+  await expect(p.getByText(/Left hybrid/)).toBeVisible();
+  await p.getByLabel("Compare with").selectOption("c");
+  await expect(p.getByRole("alert")).toContainText("Incompatible");
+  await p.getByLabel("Task", { exact: true }).selectOption("model");
+  await expect(p.getByText(/python -m scripts.evaluate_atlas/)).toBeVisible();
+  await p.getByText("Overview", { exact: true }).click();
+  await expect(p.getByRole("alert")).toBeVisible();
+  const sent = p.waitForRequest("**/analytics?hours=720");
+  await window.selectOption("720");
+  await sent;
+  await expect(p.getByRole("status")).toBeVisible();
+  await p.route("**/auth/logout", (r) => r.fulfill({ status: 204 }));
+  await p.getByText("Sign out").click();
+  await expect(p.getByLabel("Username")).toBeVisible();
+  const received = p.waitForResponse("**/analytics?hours=720");
+  release();
+  await (await received).finished();
+  await expect(p.locator(".analytics")).toHaveCount(0);
 });

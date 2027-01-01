@@ -59,7 +59,27 @@ test("isolated API, OCR, evidence, local model and tenant boundaries", async ({
   await shot("login");
   await login(name);
   await shot("workspace");
-  await button("Documents").first().click();
+  const inspect = async (screen: string) => {
+    for (const width of [360, 768, 1440]) {
+      await p.setViewportSize({ width, height: 900 });
+      expect(
+        await p.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBeTruthy();
+      await p.screenshot({
+        path: join(tmpdir(), "atlas08", screen + "-" + width + ".png"),
+        fullPage: true,
+      });
+    }
+  };
+  await button("Analytics").click();
+  await expect(
+    p.getByText("No operations recorded in this window"),
+  ).toBeVisible();
+  await inspect("empty");
+  await p.locator("nav").getByText("Workspace").click();
+  await p.locator("nav").getByText("Documents").click();
   const csv = {
     name: "Solar.csv",
     mimeType: "text/csv",
@@ -107,6 +127,44 @@ test("isolated API, OCR, evidence, local model and tenant boundaries", async ({
   const g = await ask("Name one planet.");
   expect(g.answer_status).toBe("general");
   expect(g.execution.provider).toBe("ollama");
+  const report = p.waitForResponse((r) =>
+    r.url().includes("/analytics?hours="),
+  );
+  await button("Analytics").click();
+  const measured = await (await report).json();
+  expect(measured.workload).toBe("synthetic");
+  expect(measured.counts.operation.query).toBe(4);
+  expect(measured.counts.operation.upload).toBe(4);
+  expect(measured.counts.extraction.duplicate).toBe(1);
+  expect(measured.counts.lookup).toEqual({ hit: 1, miss: 2, bypass: 1 });
+  expect(measured.latency.query_ms.n).toBe(4);
+  expect(measured.totals.estimated_usd).toBeUndefined();
+  expect(measured.requests).toBe(8 + measured.counts.operation.list);
+  console.log(JSON.stringify(measured));
+  await expect(p.getByText("33.33%")).toBeVisible();
+  await inspect("overview");
+  for (const title of ["Models", "Documents", "Health", "Evaluations"]) {
+    await p.locator(".tabs").getByText(title).click();
+    if (title === "Evaluations") {
+      await expect(p.getByText("Provenance and configuration")).toBeVisible();
+      for (const task of [
+        "retrieval",
+        "answer",
+        "model",
+        "extraction",
+        "routing",
+      ]) {
+        if (task === "model" && process.env.ATLAS_MODEL_RUNS === "0") {
+          await p.getByLabel("Task", { exact: true }).selectOption(task);
+          await expect(p.getByText(/No published runs/)).toBeVisible();
+          continue;
+        }
+        await p.getByLabel("Task", { exact: true }).selectOption(task);
+        await expect(p.getByText("Provenance and configuration")).toBeVisible();
+        await inspect(task);
+      }
+    } else await inspect(title.toLowerCase());
+  }
   await button("Settings").click();
   await shot("settings");
   await button("Sign out").click();
@@ -115,8 +173,13 @@ test("isolated API, OCR, evidence, local model and tenant boundaries", async ({
     await p.evaluate(() => localStorage.length + sessionStorage.length),
   ).toBe(0);
   await login(name + "b");
+  await button("Analytics").click();
+  await expect(
+    p.getByText("No operations recorded in this window"),
+  ).toBeVisible();
+  await button("Workspace").click();
   expect((await ask(q)).answer).toBeFalsy();
-  await button("Documents").first().click();
+  await p.locator("nav").getByText("Documents").click();
   await expect(p.getByText(/No documents/)).toBeVisible();
   for (const [suffix, status] of [
     ["b", 404],
@@ -135,6 +198,11 @@ test("isolated API, OCR, evidence, local model and tenant boundaries", async ({
       ).status(),
     ).toBe(status);
     if (suffix !== "b")
+      for (const path of ["", "/metrics", "/evaluations", "/export"])
+        expect(
+          (await request.get("/analytics" + path, { headers })).status(),
+        ).toBe(403);
+    if (suffix !== "b")
       expect(
         (
           await request.post("/upload-doc", {
@@ -147,12 +215,13 @@ test("isolated API, OCR, evidence, local model and tenant boundaries", async ({
   }
   await button("Sign out").click();
   await login(name + "v");
-  await button("Documents").first().click();
+  await expect(button("Analytics")).toHaveCount(0);
+  await p.locator("nav").getByText("Documents").click();
   await expect(p.locator(".record")).toHaveCount(3);
   await expect(p.locator(".drop")).toHaveCount(0);
   await button("Sign out").click();
   await login(name);
-  await button("Documents").first().click();
+  await p.locator("nav").getByText("Documents").click();
   p.once("dialog", (d) => d.accept());
   await button("Delete Solar.csv").click();
   await expect(p.getByRole("status")).toContainText("deleted");
