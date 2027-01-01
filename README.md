@@ -1,5 +1,7 @@
 # Multi-Tenant AI Platform
 
+[Atlas analytics, evaluation results and reproduction guide](docs/analytics.md)
+
 [Launch the Atlas workspace on Windows](docs/workspace.md) for authenticated document queries, evidence inspection and account settings.
 
 > A multi-tenant RAG (Retrieval-Augmented Generation) platform built as the

@@ -91,6 +91,11 @@ set ATLAS_TEST_PROJECT to the matching Compose project name. It requires the loc
 
 ```bat
 set "PLATFORM_PORT=18473"
+set "ATLAS_TEST_PROJECT=atlas07x73"
+echo TELEMETRY_WORKLOAD=synthetic>>"%PLATFORM_ENV_FILE%"
+set "LLM_PROVIDER=local"
+set "LLM_API_KEY=changeme"
+.venv\Scripts\python -m scripts.evaluate_atlas --split final
 set "STACK=docker compose --env-file "%PLATFORM_ENV_FILE%" -p atlas07x73 -f docker-compose.yml -f compose.workspace.yml"
 %STACK% up -d --build --wait
 .venv\Scripts\python -m scripts.verify_workspace
@@ -98,7 +103,7 @@ set "STACK=docker compose --env-file "%PLATFORM_ENV_FILE%" -p atlas07x73 -f dock
 start "" "%TEMP%\atlas07"
 ```
 
-Screenshots are local only. Each run replaces login, workspace, documents,
+The test replaces the synthetic archive in this dedicated stack. See [analytics](analytics.md) for full prerequisites and additional screenshots. Screenshots are local only. Each run replaces login, workspace, documents,
 evidence and settings PNGs at widths 360, 768 and 1440. Use synthetic data
 only. Backend tests run with `python -m pytest --cov=app`. The workspace
 API tests use real SQLite identities and substitute vector infrastructure.
