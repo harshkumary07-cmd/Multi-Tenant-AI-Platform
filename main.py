@@ -23,13 +23,15 @@ Why main.py is at project root (not app/main.py):
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import health, logs, query, upload, user
+from app.api.routes import health, logs, query, upload, user, workspace
 from app.cache.redis_client import close_redis_client, initialise_redis
 from app.config.settings import get_settings, get_settings_summary, validate_startup_config
 from app.logging.logger import configure_logging, get_logger
@@ -206,6 +208,11 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
 
+    application.include_router(workspace.router)
+    if (Path(__file__).parent / "frontend/dist/index.html").is_file():
+        application.mount(
+            "/workspace", StaticFiles(directory=Path(__file__).parent / "frontend/dist", html=True)
+        )
     application.include_router(health.router, tags=["health"])
     application.include_router(user.router, tags=["users"])
     application.include_router(upload.router, prefix="/upload-doc", tags=["documents"])

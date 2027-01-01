@@ -14,6 +14,9 @@ from app.services.auth_service import AuthError, AuthService
 
 PUBLIC = {("GET", "/health"), ("POST", "/auth/login"), ("POST", "/user")}
 OPERATIONS = {
+    ("GET", "/auth/me"): "session",
+    ("GET", "/documents"): "query",
+    ("DELETE", "/documents"): "delete",
     ("POST", "/query"): "query",
     ("POST", "/upload-doc"): "upload",
     ("GET", "/logs"): "logs",
@@ -70,6 +73,17 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         auth: AuthService = request.app.state.auth
         route = request.method, request.scope["path"]
+        if request.method == "GET" and re.fullmatch(
+            r"/workspace/(?:assets/[A-Za-z0-9_-]+\.(?:js|css))?", route[1]
+        ):
+            page = await call_next(request)
+            page.headers["Content-Security-Policy"] = (
+                "default-src 'self'; object-src 'none'; base-uri 'none'; "
+                "frame-ancestors 'none'; form-action 'none'"
+            )
+            page.headers["X-Content-Type-Options"] = "nosniff"
+            page.headers["Referrer-Policy"] = "no-referrer"
+            return page
         if route in PUBLIC or (
             auth.settings.APP_ENV == "development"
             and route[0] == "GET"
@@ -124,4 +138,6 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
                 return auth_failure(413)
             request.state.upload_length = int(sizes[0])
         request.state.auth = ctx
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response

@@ -390,6 +390,42 @@ class ChromaRepository:
         except Exception as exc:
             raise VectorStoreError("Unable to verify document revision") from exc
 
+    def verify_deleted(self, tenant: str, doc_id: str) -> None:
+        """A successful client call alone does not prove all chunks were removed."""
+        try:
+            remaining = self._collection.get(
+                where={"$and": [{USER_ID_FIELD: {"$eq": tenant}}, {DOC_ID_FIELD: {"$eq": doc_id}}]},
+                limit=1,
+                include=[],
+            )
+            if remaining["ids"] == []:
+                return
+        except Exception:
+            raise VectorStoreError("Deletion verification unavailable") from None
+        raise VectorStoreError("Document deletion incomplete")
+
+    def document_page(self, tenant: str, offset: int, limit: int) -> list[dict[str, Any]]:
+        """Only chunk zero represents a document. Never read text or legacy collections."""
+        try:
+            result = self._collection.get(
+                where={"$and": [{USER_ID_FIELD: {"$eq": tenant}}, {CHUNK_INDEX_FIELD: {"$eq": 0}}]},
+                offset=offset,
+                limit=limit,
+                include=["metadatas"],
+            )
+            page = []
+            for key, meta in zip(result["ids"], result["metadatas"] or [], strict=True):
+                if (
+                    not meta
+                    or meta.get(USER_ID_FIELD) != tenant
+                    or key != f"{tenant}:{meta[DOC_ID_FIELD]}_chunk_000"
+                ):
+                    raise ValueError
+                page.append(dict(meta))
+            return page
+        except Exception:
+            raise VectorStoreError("Document listing unavailable") from None
+
     def count_documents(self, user_id: str) -> int:
         """
         Count distinct documents stored for this user.

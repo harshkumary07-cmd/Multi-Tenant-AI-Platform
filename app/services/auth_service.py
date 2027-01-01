@@ -30,6 +30,7 @@ class AuthContext:
     def require(self, operation: str) -> None:
         permissions = {
             "query": ROLES,
+            "session": ROLES,
             "upload": {"owner", "editor"},
             "logs": {"owner"},
             "delete": {"owner"},
@@ -170,6 +171,6 @@ class AuthService:
             ctx.require(operation)
             if operation == "logout":
                 db.execute("DELETE FROM sessions WHERE digest=?", (key,))
-            else:
+            elif operation != "session":
                 db.execute("UPDATE sessions SET last_seen=? WHERE digest=?", (now, key))
         return ctx
