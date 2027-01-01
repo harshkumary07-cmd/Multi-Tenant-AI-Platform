@@ -1,0 +1,86 @@
+# Local, single-worker topology. Run with a fresh project and explicit env-file.
+services:
+  app:
+    image: atlas09-cpu:local
+    build: .
+    init: true
+    dns_opt: ["timeout:1","attempts:1"]
+    user: "999:999"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=256m,mode=1777,noexec,nosuid"]
+    volumes: ["identity:/app/data"]
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: INFO
+      AUTH_DATABASE_PATH: /app/data/auth.sqlite3
+      AUTH_REGISTRATION_ENABLED: "false"
+      CORS_ORIGINS: "[]"
+      LLM_PROVIDER: local
+      LLM_API_KEY: ""
+      ORCHESTRATION: "true"
+      CLOUD_ENABLED: "false"
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      REDIS_HOST: redis
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: "8000"
+      TELEMETRY_WORKLOAD: ${ATLAS_WORKLOAD:-application}
+      LOCAL_REQUESTS: ${ATLAS_DAILY_LIMIT:-100}
+    mem_limit: 2800m
+    cpus: 3
+    pids_limit: 200
+    stop_grace_period: 150s
+    networks: [backend, edge]
+    depends_on:
+      redis: {condition: service_healthy}
+      chromadb: {condition: service_healthy}
+  redis:
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    command: ["redis-server","--save","","--appendonly","no","--maxmemory","256mb","--maxmemory-policy","allkeys-lru"]
+    mem_limit: 384m
+    cpus: 1
+    pids_limit: 64
+    networks: [backend]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  chromadb:
+    image: chromadb/chroma:0.5.3@sha256:902b01da2bc06ee4c722f472cf3db88f131bad9b49a2b851c8fe7676e5f5b1e6
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ANONYMIZED_TELEMETRY: "FALSE"
+    mem_limit: 1200m
+    cpus: 2
+    pids_limit: 160
+    networks: [backend]
+    volumes: ["chroma-data:/chroma/chroma"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/heartbeat',timeout=2)"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+  proxy:
+    image: nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=128m,mode=1777,noexec,nosuid"]
+    mem_limit: 192m
+    cpus: 1
+    pids_limit: 64
+    ports: ["127.0.0.1:${ATLAS_HTTPS_PORT:-18443}:8443"]
+    volumes:
+      - ./nginx.atlas.conf:/etc/nginx/nginx.conf:ro
+      - ${ATLAS_TLS_DIR:?Provide a dedicated TLS directory}:/etc/atlas:ro
+    networks: [edge]
+    depends_on:
+      app: {condition: service_healthy}
+networks:
+  backend: {internal: true}
+  edge: {}
+volumes:
+  identity: {}
+  chroma-data: {}

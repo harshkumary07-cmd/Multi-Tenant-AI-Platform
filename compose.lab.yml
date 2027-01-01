@@ -1,0 +1,26 @@
+# Dedicated synthetic localhost project. Never layer this onto an existing stack.
+services:
+  app:
+    image: atlas09-cpu:local
+    restart: "no"
+    init: true
+    dns_opt: ["timeout:1","attempts:1"]
+    mem_limit: 2800m
+    cpus: 3
+    pids_limit: 200
+    environment:
+      TELEMETRY_WORKLOAD: synthetic
+      CLOUD_ENABLED: "false"
+      ORCHESTRATION: "true"
+      AUTH_REGISTRATION_ENABLED: "false"
+      APP_ENV: development
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+  redis:
+    restart: "no"
+    mem_limit: 384m
+  chromadb:
+    restart: "no"
+    mem_limit: 1200m
+    environment:
+      ANONYMIZED_TELEMETRY: "FALSE"

@@ -1,63 +1,30 @@
-# =============================================================================
-# .dockerignore
-# Keeps the Docker build context small and prevents credential leakage.
-# =============================================================================
-
-# Version control
-.git
-.gitignore
-
-# Credentials -- NEVER include in image
-.env
-*.pem
-*.key
-
-# Python artifacts
-__pycache__
-*.pyc
-*.pyo
-*.pyd
-*.egg-info
-.eggs
-dist
-build
-.venv
-venv
-
-# Type / lint / test caches
-.mypy_cache
-.pytest_cache
-.ruff_cache
-.coverage
-htmlcov
-
-# Test fixtures (binary files, not needed at runtime)
-tests/fixtures
-frontend/
-
-# Module ZIPs (large, not needed at runtime)
-*.zip
-
-# Uploads directory (user data; should not be baked into the image)
-uploads
-
-# Documentation (not needed at runtime)
-docs
-*.md
-
-# IDE
-.idea
-.vscode
-*.swp
-*.swo
-
-# Private identity database and sidecars
-data/
-*.sqlite*
-*.db
-*.db-*
-
-# Local infrastructure archives and Redis persistence
-backups/
-*.rdb
-*.aof
+**
+!Dockerfile
+!requirements.txt
+!requirements-linux.lock
+!app/
+!app/**/*.py
+!scripts/
+!scripts/*.py
+!scripts/*.sh
+!scripts/atlas_cases.json
+!scripts/retrieval_cases.txt
+!main.py
+!frontend/
+!frontend/package*.json
+!frontend/index.html
+!frontend/*.ts
+!frontend/tsconfig.json
+!frontend/src/
+!frontend/src/**
+!frontend/tests/
+!frontend/tests/*.ts
+**/.env*
+**/__pycache__
+**/node_modules
+**/dist
+**/*.key
+**/*.pem
+**/*.sqlite*
+**/*.db
+**/*.log
