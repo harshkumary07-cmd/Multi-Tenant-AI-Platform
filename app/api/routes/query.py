@@ -26,6 +26,7 @@ from app.schemas.query_response import (
     TokenUsageSchema,
 )
 from app.services.orchestration import Orchestrator
+from app.telemetry import answer
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -72,6 +73,7 @@ def submit_query(
         local_only=body.local_only,
     )
 
+    answer(result)
     if result.execution:
         logger.info(
             "managed query",
@@ -79,7 +81,7 @@ def submit_query(
                 "event": "INFERENCE",
                 "path_kind": result.execution.path,
                 "provider": result.execution.provider,
-                "model": result.execution.model,
+
                 "calls": result.execution.requests,
                 "elapsed_ms": result.execution.generation_ms,
                 "cache_hit": result.cache_hit,

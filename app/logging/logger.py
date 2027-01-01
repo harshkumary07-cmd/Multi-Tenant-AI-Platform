@@ -58,6 +58,9 @@ def _configure_root_logger(level: int = logging.INFO) -> None:
     """
     root = logging.getLogger()
     root.setLevel(level)
+    # HTTP client debug and request records can contain complete URLs.
+    for transport in ("httpx","httpcore"):
+        logging.getLogger(transport).setLevel(logging.WARNING)
 
     # Remove any existing handlers to avoid duplicate output
     # (e.g. if uvicorn or pytest has already added handlers)

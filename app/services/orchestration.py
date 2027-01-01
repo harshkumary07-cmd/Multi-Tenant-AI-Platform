@@ -21,6 +21,7 @@ from app.services.llm_service import LocalProvider
 from app.services.managed_provider import InferenceError, ManagedProvider, capability
 from app.services.query_service import QueryService
 from app.services.retrieval import fingerprint
+from app.telemetry import mark, timed
 
 logger = get_logger(__name__)
 
@@ -142,6 +143,8 @@ class Orchestrator:
                     and cached.answer_status not in {"unverified", "general"}
                 ):
                     return replace(cached, latency_ms=elapsed(), cache_hit=True)
+            if key and cached is not None:
+                mark(lookup="discarded")
             engine = QueryService(
                 self.repo,
                 LocalProvider("unused", "", 1),
@@ -188,9 +191,14 @@ class Orchestrator:
                 raise InferenceError("deadline")
             provider = ManagedProvider(s, cap, timeout, self.transport)
             self.limits.reserve(user_id, p)
-            response = provider.generate(messages, structured=preview and cap.json_mode)
+            mark(provider=cap.provider, model=cap.model)
+            with timed("generation_ms"):
+                response = provider.generate(messages, structured=preview and cap.json_mode)
         except InferenceError as exc:
             attempts = int(provider is not None and provider.sent)
+            mark(failure=exc.code, usage="unknown" if attempts else "none")
+            if attempts:
+                mark(generation="failed")
             if exc.code in {"timeout", "unavailable", "server", "rate_limit", "model_unavailable"}:
                 self.limits.trip(user_id, p, s.BREAKER_SECONDS)
             duration = int((time.monotonic() - began) * 1000)

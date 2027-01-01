@@ -23,6 +23,7 @@ from app.config.dependencies import get_current_user_id, get_document_service
 from app.logging.logger import get_logger
 from app.schemas.upload_response import UploadResponse
 from app.services.document_service import DocumentService
+from app.telemetry import mark, timed
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -68,14 +69,25 @@ async def upload_document(
         },
     )
 
-    record = await run_in_threadpool(
-        service.ingest,
-        user_id=user_id,
-        file_bytes=file_bytes,
-        filename=filename,
-        declared_type=file_type,
-    )
+    with timed("ingestion_ms"):
+        record = await run_in_threadpool(
+            service.ingest,
+            user_id=user_id,
+            file_bytes=file_bytes,
+            filename=filename,
+            declared_type=file_type,
+        )
 
+    mark(
+        type=record.file_type,
+        extraction="duplicate"
+        if record.duplicate
+        else "partial"
+        if record.warnings
+        else "complete",
+    )
+    if not record.duplicate:
+        mark(pages=record.page_count, chunks=record.chunks_stored, warnings=len(record.warnings))
     return UploadResponse(
         document_id=record.doc_id,
         user_id=record.user_id,

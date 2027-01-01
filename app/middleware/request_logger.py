@@ -61,7 +61,7 @@ class RequestLoggerMiddleware(BaseHTTPMiddleware):
             response: Response = await call_next(request)
             return response
 
-        request_id = f"req_{uuid.uuid4().hex[:12]}"
+        request_id = getattr(request.state,"request_id",None) or f"req_{uuid.uuid4().hex[:12]}"
         request.state.request_id = request_id
 
         token = bind_request_context(

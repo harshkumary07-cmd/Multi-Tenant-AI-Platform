@@ -44,6 +44,7 @@ from app.middleware.tenant_context import (
 )
 from app.services.auth_service import AuthService
 from app.services.embedding_service import initialise_embedding_model
+from app.telemetry import Observe, Store
 from app.vectorstore.client import close_chroma_client, initialise_chroma
 
 settings = get_settings()
@@ -92,6 +93,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     auth = AuthService(settings)
     auth.repo.initialize(create=settings.APP_ENV == "development")
     app.state.auth = auth
+    app.state.telemetry=Store(Path(settings.AUTH_DATABASE_PATH).absolute().with_suffix(".events.sqlite3"),
+        settings.TELEMETRY_DAYS,settings.TELEMETRY_WORKLOAD,settings.TELEMETRY_ENABLED)
     summary = get_settings_summary(settings)
     _logger.info(
         "platform starting",
@@ -135,7 +138,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         },
     )
 
-    yield
+    try:
+        yield
+    finally:
+        app.state.telemetry.close()
 
     # ------------------------------------------------------------------ #
     # SHUTDOWN                                                             #
@@ -208,6 +214,7 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
 
+    application.add_middleware(Observe)
     application.include_router(workspace.router)
     if (Path(__file__).parent / "frontend/dist/index.html").is_file():
         application.mount(
@@ -217,7 +224,7 @@ def create_app() -> FastAPI:
     application.include_router(user.router, tags=["users"])
     application.include_router(upload.router, prefix="/upload-doc", tags=["documents"])
     application.include_router(query.router, prefix="/query", tags=["query"])
-    application.include_router(logs.router, prefix="/logs", tags=["observability"])
+    application.include_router(logs.router, tags=["observability"])
 
     return application
 

@@ -91,6 +91,9 @@ class Settings(BaseSettings):
             "Values: development | staging | production"
         ),
     )
+    TELEMETRY_ENABLED: bool = True
+    TELEMETRY_DAYS: int = Field(default=30, ge=1, le=90)
+    TELEMETRY_WORKLOAD: Literal["application", "synthetic"] = "application"
     AUTH_DATABASE_PATH: str = "data/auth.sqlite3"
     AUTH_REGISTRATION_ENABLED: bool = False
     AUTH_SESSION_TTL_SECONDS: int = Field(default=3600, ge=60, le=86400)

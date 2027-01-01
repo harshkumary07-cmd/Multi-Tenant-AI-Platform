@@ -50,6 +50,7 @@ import redis
 
 from app.logging.logger import get_logger
 from app.models.query_result import Citation, Execution, QueryResult, SourceReference, TokenUsage
+from app.telemetry import mark, timed
 
 logger = get_logger(__name__)
 
@@ -203,8 +204,10 @@ class CacheService:
         """
         key = build_query_cache_key(user_id, query_text)
         try:
-            data = self._client.get(key)
+            with timed("cache_ms"):
+                data = self._client.get(key)
             if data is None:
+                mark(lookup="miss")
                 logger.debug(
                     "cache miss",
                     extra={"event": "CACHE_MISS", "user_id": user_id, "key": key},
@@ -213,15 +216,18 @@ class CacheService:
 
             result = _deserialise_result(data)
             if result.user_id != user_id:
+                mark(lookup="discarded")
                 logger.warning("cache tenant mismatch")
                 return None
             logger.info(
                 "cache hit",
                 extra={"event": "CACHE_HIT", "user_id": user_id, "key": key},
             )
+            mark(lookup="hit")
             return result
 
         except Exception as exc:
+            mark(lookup="error")
             logger.warning(
                 "cache get error -- treating as miss",
                 extra={
@@ -258,6 +264,7 @@ class CacheService:
         try:
             serialised = _serialise_result(result)
             self._client.setex(key, ttl, serialised)
+            mark(admission="stored")
             logger.debug(
                 "cache set",
                 extra={
@@ -269,6 +276,7 @@ class CacheService:
                 },
             )
         except Exception as exc:
+            mark(admission="error")
             logger.warning(
                 "cache set error -- continuing without cache write",
                 extra={
@@ -318,9 +326,11 @@ class CacheService:
                     "keys_deleted": deleted,
                 },
             )
+            mark(invalidation="ok")
             return deleted
 
         except Exception as exc:
+            mark(invalidation="error")
             logger.warning(
                 "cache invalidation error -- continuing",
                 extra={

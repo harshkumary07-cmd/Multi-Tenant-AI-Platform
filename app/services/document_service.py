@@ -61,6 +61,7 @@ from app.repositories.chroma_repository import ChromaRepository
 from app.services.auth_service import AuthService
 from app.services.chunking_service import chunk_text, passages
 from app.services.embedding_service import embed_chunks, get_embedding_model
+from app.telemetry import mark, timed
 from app.vectorstore.tenant import build_chunk_id
 
 if TYPE_CHECKING:
@@ -276,13 +277,30 @@ class DocumentService:
                             raise FileTooLargeError("CSV cell budget exceeded")
                 except csv.Error:
                     raise CorruptFileError("Invalid CSV") from None
-                value = parse_csv(file_bytes, filename, limits.MAX_EXTRACTED_CHARS)
+                mark(layout="csv", type="csv")
+                with timed("extraction_ms"):
+                    value = parse_csv(file_bytes, filename, limits.MAX_EXTRACTED_CHARS)
                 if len(value) > limits.MAX_EXTRACTED_CHARS:
                     raise FileTooLargeError("Text budget exceeded")
                 units.append((value, {"page_number": 1, "element_kind": "rows", "method": "csv"}))
             else:
-                parsed = parse_pdf(file_bytes, filename, limits, file_type)
+                mark(type=file_type)
+                with timed("extraction_ms"):
+                    parsed = parse_pdf(file_bytes, filename, limits, file_type)
                 if isinstance(parsed, Extraction):
+                    methods = {page.method for page in parsed.pages}
+                    mark(
+                        layout="image"
+                        if file_type != "pdf"
+                        else "digital"
+                        if methods == {"native"}
+                        else "scanned"
+                        if methods == {"ocr"}
+                        else "mixed"
+                    )
+                    durations = [page.ocr_ms for page in parsed.pages if page.ocr_ms is not None]
+                    if durations:
+                        mark(ocr_ms=sum(durations))
                     warnings = parsed.warnings
                     page_count = len(parsed.pages)
                     for page in parsed.pages:

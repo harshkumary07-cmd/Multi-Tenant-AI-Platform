@@ -50,6 +50,7 @@ from app.repositories.chroma_repository import ChromaRepository
 from app.services.embedding_service import embed_single
 from app.services.llm_service import LLMProvider, OllamaProvider
 from app.services.retrieval import retrieve
+from app.telemetry import mark, timed
 
 logger = get_logger(__name__)
 
@@ -163,20 +164,25 @@ class QueryService:
         # ------------------------------------------------------------------
         advanced = getattr(self._settings, "SEARCH_MODE", "legacy") in ("dense", "bm25", "hybrid")
         diagnostics: dict[str, float] = {}
-        if advanced:
-            raw_chunks = retrieve(
-                self._repository,
-                user_id,
-                query_text,
-                query_embedding,
-                self._settings,
-                effective_top_k,
-                diagnostics,
-            )
-        else:
-            raw_chunks = self._repository.search_chunks(
-                user_id=user_id, query_embedding=query_embedding, top_k=effective_top_k
-            )
+        mark(
+            search=getattr(self._settings, "SEARCH_MODE", "legacy"),
+            mode=getattr(self._settings, "ANSWER_MODE", "legacy"),
+        )
+        with timed("retrieval_ms"):
+            if advanced:
+                raw_chunks = retrieve(
+                    self._repository,
+                    user_id,
+                    query_text,
+                    query_embedding,
+                    self._settings,
+                    effective_top_k,
+                    diagnostics,
+                )
+            else:
+                raw_chunks = self._repository.search_chunks(
+                    user_id=user_id, query_embedding=query_embedding, top_k=effective_top_k
+                )
         tracker.checkpoint("retrieve")
         chunks_retrieved = len(raw_chunks)
 
@@ -201,9 +207,12 @@ class QueryService:
             if table_lookup:
                 rows = [r for r in rows if r.element_kind == "table" or r.method == "csv"]
                 question = re.sub(r"\b(table|csv|spreadsheet)\b", " ", question, flags=re.I)
-            decision = (
-                highlights(user_id, rows, question) if overview else assess(user_id, question, rows)
-            )
+            with timed("grounding_ms"):
+                decision = (
+                    highlights(user_id, rows, question)
+                    if overview
+                    else assess(user_id, question, rows)
+                )
             citations = decision.citations
             used = {c.chunk_id for c in citations}
             supporting = [r for r in rows if r.chunk_id in used]

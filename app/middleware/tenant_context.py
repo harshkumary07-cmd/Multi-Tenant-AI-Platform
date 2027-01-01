@@ -20,6 +20,10 @@ OPERATIONS = {
     ("POST", "/query"): "query",
     ("POST", "/upload-doc"): "upload",
     ("GET", "/logs"): "logs",
+    ("GET", "/analytics"): "logs",
+    ("GET", "/analytics/export"): "logs",
+    ("GET", "/analytics/metrics"): "logs",
+    ("GET", "/analytics/evaluations"): "logs",
     ("POST", "/auth/logout"): "logout",
 }
 ERRORS = {
@@ -101,7 +105,10 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
                     or int(sizes[0]) > 8192
                 ):
                     return auth_failure(413)
-            return await call_next(request)
+            public_response = await call_next(request)
+            if request.method == "POST":
+                public_response.headers["Cache-Control"] = "no-store"
+            return public_response
         values = request.headers.getlist("authorization")
         match = (
             re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", values[0], flags=re.I | re.ASCII)
@@ -125,6 +132,7 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
             return auth_failure(exc.status)
         except sqlite3.Error:
             return auth_failure(503)
+        request.state.auth = ctx
         if operation == "upload":
             # Bound multipart parsing and spooling before FastAPI reads the body.
             sizes = request.headers.getlist("content-length")
@@ -137,7 +145,6 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
             ):
                 return auth_failure(413)
             request.state.upload_length = int(sizes[0])
-        request.state.auth = ctx
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         return response

@@ -8,6 +8,7 @@ import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from itertools import pairwise
+from time import perf_counter
 from typing import Any
 
 import pdfplumber
@@ -38,6 +39,7 @@ class Page:
     method: str
     elements: list[Element]
     confidence: float | None = None
+    ocr_ms: float | None = None
 
 
 @dataclass
@@ -195,15 +197,17 @@ def _native(page: Any, settings: Settings, warnings: list[str], n: int) -> list[
 
 
 def _ocr(image: Image.Image, n: int, s: Settings, warnings: list[str]) -> Page:
+    start=perf_counter()
     text, score = recognize(image, s)
+    elapsed=(perf_counter()-start)*1000
     if not text.strip():
         warnings.append(f"page {n}: unreadable")
-        return Page(n, "ocr", [], score)
+        return Page(n, "ocr", [], score,elapsed)
     if score is None or score < 70:
         warnings.append(f"page {n}: uncertain OCR")
     if sum(bool(re.search(r"\d", line)) for line in text.splitlines()) >= 2:
         warnings.append(f"page {n}: possible scanned table, text only")
-    return Page(n, "ocr", [Element("paragraph", text)], score)
+    return Page(n, "ocr", [Element("paragraph", text)], score,elapsed)
 
 
 def extract(data: bytes, kind: str, s: Settings) -> Extraction:
