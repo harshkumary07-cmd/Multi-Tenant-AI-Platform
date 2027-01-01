@@ -1,5 +1,7 @@
 # Multi-Tenant AI Platform
 
+[Launch the Atlas workspace on Windows](docs/workspace.md) for authenticated document queries, evidence inspection and account settings.
+
 > A multi-tenant RAG (Retrieval-Augmented Generation) platform built as the
 > capstone assignment for an Advanced AI/ML Engineering course. Multiple isolated
 > users can upload PDF, CSV, PNG and JPEG documents, then query them through a natural
