@@ -58,6 +58,7 @@ class AuthRepository:
             with self.connection(check=False) as db:
                 db.executescript(_SCHEMA)
         with self.connection() as db:
+            db.execute("PRAGMA journal_mode=WAL")
             for table in ("users", "memberships", "tenants", "sessions", "attempts"):
                 if not db.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)

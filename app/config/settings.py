@@ -54,6 +54,7 @@ class TenantInference(BaseModel):
     cloud: bool = False
     synthetic_documents: frozenset[str] = frozenset()
     requests: int = Field(default=0, ge=0, le=100000)
+    daily_micro_usd: int = Field(default=0, ge=0, le=10**12)
     extract_fallback: bool = True
     timeout: int = Field(default=30, ge=1, le=120)
 

@@ -27,7 +27,8 @@ from typing import TYPE_CHECKING
 
 from app.logging.logger import get_logger
 from app.models.chunk import Chunk
-from app.models.exceptions import EmbeddingFailedError
+from app.models.exceptions import EmbeddingFailedError, LLMTimeoutError
+from app.runtime import remaining
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer as STModel
@@ -140,6 +141,7 @@ def embed_chunks(chunks: list[Chunk], batch_size: int) -> list[Chunk]:
 
     try:
         for batch_start in range(0, total, batch_size):
+            remaining(120)
             batch = chunks[batch_start : batch_start + batch_size]
             texts = [c.text for c in batch]
 
@@ -161,7 +163,7 @@ def embed_chunks(chunks: list[Chunk], batch_size: int) -> list[Chunk]:
                 },
             )
 
-    except EmbeddingFailedError:
+    except (EmbeddingFailedError, LLMTimeoutError):
         raise
     except Exception as exc:
         raise EmbeddingFailedError(

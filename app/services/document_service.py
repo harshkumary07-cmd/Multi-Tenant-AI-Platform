@@ -58,6 +58,7 @@ from app.models.exceptions import (
 from app.rag.parsers.csv_parser import parse_csv
 from app.rag.parsers.pdf_parser import Extraction, parse_pdf
 from app.repositories.chroma_repository import ChromaRepository
+from app.runtime import remaining
 from app.services.auth_service import AuthService
 from app.services.chunking_service import chunk_text, passages
 from app.services.embedding_service import embed_chunks, get_embedding_model
@@ -379,18 +380,22 @@ class DocumentService:
             # ----------------------------------------------------------
             # Stage 4: Embed
             # ----------------------------------------------------------
-            embed_chunks(chunks, batch_size=self._settings.EMBEDDING_BATCH_SIZE)
+            remaining(120)
+            with timed("embedding_ms"):
+                embed_chunks(chunks, batch_size=self._settings.EMBEDDING_BATCH_SIZE)
+            remaining(120)
             tracker.checkpoint("embed")
 
             # ----------------------------------------------------------
             # Stage 5: Store
             # ----------------------------------------------------------
             writes_started = True
-            self._repository.add_chunks(
-                user_id=user_id,
-                doc_id=doc_id,
-                chunks=chunks,
-            )
+            with timed("index_ms"):
+                self._repository.add_chunks(
+                    user_id=user_id,
+                    doc_id=doc_id,
+                    chunks=chunks,
+                )
             tracker.checkpoint("store")
 
             # ----------------------------------------------------------

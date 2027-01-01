@@ -101,7 +101,8 @@ class ChromaRepository:
         stored = 0
 
         try:
-            for batch_start in range(0, total, WRITE_BATCH_SIZE):
+            # List visibility is keyed to chunk zero. Publish that batch last.
+            for batch_start in reversed(range(0, total, WRITE_BATCH_SIZE)):
                 batch = chunks[batch_start : batch_start + WRITE_BATCH_SIZE]
 
                 self._collection.add(

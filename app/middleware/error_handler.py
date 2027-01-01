@@ -126,6 +126,7 @@ class ErrorHandlerMiddleware(BaseHTTPMiddleware):
                     "document_policy": 403,
                     "grounding_required": 403,
                     "quota": 429,
+                    "capacity": 429,
                     "rate_limit": 429,
                     "timeout": 504,
                     "deadline": 504,
@@ -153,6 +154,7 @@ class ErrorHandlerMiddleware(BaseHTTPMiddleware):
 
             return JSONResponse(
                 status_code=status_code,
+                headers={"Retry-After":"2"} if isinstance(exc,InferenceError) and exc.code=="capacity" else None,
                 content={
                     "error_code": error_code,
                     "message": message,

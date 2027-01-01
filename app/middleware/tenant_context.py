@@ -10,9 +10,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.runtime import admit, busy
 from app.services.auth_service import AuthError, AuthService
 
-PUBLIC = {("GET", "/health"), ("POST", "/auth/login"), ("POST", "/user")}
+PUBLIC = {("GET", "/ready"), ("GET", "/health"), ("POST", "/auth/login"), ("POST", "/user")}
 OPERATIONS = {
     ("GET", "/auth/me"): "session",
     ("GET", "/documents"): "query",
@@ -133,6 +134,17 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
         except sqlite3.Error:
             return auth_failure(503)
         request.state.auth = ctx
+        if not admit(request.scope, ctx.tenant_id):
+            return busy(429)
+        if route == ("POST", "/query"):
+            sizes = request.headers.getlist("content-length")
+            if (
+                len(sizes) != 1
+                or "transfer-encoding" in request.headers
+                or not re.fullmatch(r"[0-9]{1,6}", sizes[0])
+                or int(sizes[0]) > 65536
+            ):
+                return auth_failure(413)
         if operation == "upload":
             # Bound multipart parsing and spooling before FastAPI reads the body.
             sizes = request.headers.getlist("content-length")
@@ -144,6 +156,13 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
                 or int(sizes[0]) > maximum
             ):
                 return auth_failure(413)
+            # Do not let URL-encoded bodies bypass multipart part limits.
+            media = request.headers.getlist("content-type")
+            if (
+                len(media) != 1
+                or media[0].partition(";")[0].strip().lower() != "multipart/form-data"
+            ):
+                return auth_failure(422)
             request.state.upload_length = int(sizes[0])
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"

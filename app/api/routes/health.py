@@ -18,10 +18,13 @@ Design decisions:
     - Request logging suppressed for this endpoint in M3 (avoids poll noise)
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.cache.redis_client import get_redis_client
 from app.config.settings import get_settings
+from app.vectorstore.client import get_chroma_client
 
 router = APIRouter()
 settings = get_settings()
@@ -60,3 +63,30 @@ async def health_check() -> HealthResponse:
         env=settings.APP_ENV,
         version="0.1.0",
     )
+
+
+@router.get("/ready")
+def readiness(request: Request) -> JSONResponse:
+    headers = {"Cache-Control": "no-store"}
+    try:
+        with request.app.state.auth.repo.connection() as db:
+            db.execute("SELECT 1 FROM inference_usage LIMIT 1")
+        import time
+
+        from app.runtime import deadline
+
+        token = deadline.set(time.monotonic() + 2)
+        try:
+            get_chroma_client().heartbeat()
+        finally:
+            deadline.reset(token)
+    except Exception:
+        return JSONResponse({"status": "unavailable"}, 503, headers=headers)
+    try:
+        ok = get_redis_client().ping()
+        telemetry = request.app.state.telemetry
+        if telemetry.enabled:
+            telemetry.report("", 1)
+    except Exception:
+        ok = False
+    return JSONResponse({"status": "ready" if ok else "degraded"}, headers=headers)

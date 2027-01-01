@@ -33,7 +33,7 @@ LABELS = {
     "model": "tinyllama:latest mistral:latest llama3:latest",
     "usage": "reported estimate unknown none",
     "generation": "success failed",
-    "failure": "timeout unavailable server rate_limit model_unavailable invalid_order quota circuit_open forbidden context deadline document_policy credentials grounding_required",
+    "failure": "timeout unavailable server rate_limit model_unavailable invalid_order quota circuit_open forbidden context deadline capacity document_policy credentials grounding_required",
     "fallback": "yes",
     "type": "pdf png jpeg csv",
     "layout": "digital scanned mixed image csv",
@@ -49,6 +49,8 @@ MEASURES = {
     "generation_ms",
     "grounding_ms",
     "extraction_ms",
+    "embedding_ms",
+    "index_ms",
     "ocr_ms",
     "ingestion_ms",
     "tokens",
@@ -184,6 +186,7 @@ class Store:
         self.drops: Counter[str] = Counter()
         self.last_write_ms: dict[str, float] = {}
         self.available = False
+        self.pending: dict[str, float] = {}
         self.drop_overflow = False
         if enabled:
             self.initialize()
@@ -195,6 +198,7 @@ class Store:
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, tenant TEXT, workload TEXT, ts REAL, body TEXT);
             CREATE INDEX IF NOT EXISTS scoped ON events(tenant,workload,ts);
+            CREATE INDEX IF NOT EXISTS owners ON events(tenant,workload,id);
             CREATE INDEX IF NOT EXISTS expiry ON events(ts);
             CREATE TABLE IF NOT EXISTS evictions(
                 tenant TEXT, workload TEXT, ts REAL, PRIMARY KEY(tenant,workload));
@@ -243,17 +247,26 @@ class Store:
                 db.execute("DELETE FROM events WHERE ts<?", (now - 86400 * self.days,))
                 # Keep only the latest eviction per scope. Never expose another tenant's count.
                 db.execute("DELETE FROM evictions WHERE ts<?", (now - 86400 * self.days,))
-                cutoff = db.execute("SELECT max(id)-50000 FROM events").fetchone()[0]
-                if cutoff > 0:
+                with self.lock:
+                    pending = dict(self.pending)
+                db.executemany(
+                    """INSERT INTO evictions VALUES(?,?,?)
+                    ON CONFLICT(tenant,workload) DO UPDATE SET ts=max(ts,excluded.ts)""",
+                    [(key, self.workload, stamp) for key, stamp in pending.items()],
+                )
+                # New writes can exceed the global cap by one. Reclaim from the
+                # largest partition, breaking ties by oldest surviving row.
+                if db.execute("SELECT count(*) FROM events").fetchone()[0] > 50000:
+                    victim = db.execute("""SELECT min(id) FROM events GROUP BY tenant,workload
+                        ORDER BY count(*) DESC,min(id) LIMIT 1""").fetchone()[0]
                     db.execute(
-                        """
-                        INSERT INTO evictions SELECT tenant,workload,max(ts)
-                        FROM events WHERE id<=? GROUP BY tenant,workload
-                        ON CONFLICT(tenant,workload) DO UPDATE SET ts=max(ts,excluded.ts)
-                    """,
-                        (cutoff,),
+                        """INSERT INTO evictions SELECT tenant,workload,ts
+                        FROM events WHERE id=? ON CONFLICT(tenant,workload)
+                        DO UPDATE SET ts=max(ts,excluded.ts)""",
+                        (victim,),
                     )
-                    db.execute("DELETE FROM events WHERE id<=?", (cutoff,))
+                    db.execute("DELETE FROM events WHERE id=?", (victim,))
+                if pending or db.execute("SELECT count(*) FROM evictions").fetchone()[0] > 50000:
                     # Retain a conservative warning if even the marker budget overflows.
                     overflow = db.execute(
                         "SELECT ts FROM evictions ORDER BY ts DESC LIMIT 1 OFFSET 50000"
@@ -264,6 +277,9 @@ class Store:
                              ORDER BY ts DESC LIMIT -1 OFFSET 49999)""")
                         db.execute("INSERT OR REPLACE INTO evictions VALUES('','',?)", (now,))
             with self.lock:
+                for key, stamp in pending.items():
+                    if self.pending.get(key) == stamp:
+                        del self.pending[key]
                 if len(self.last_write_ms) < 4096 or tenant in self.last_write_ms:
                     self.last_write_ms[tenant] = (time.perf_counter() - start) * 1000
         except Exception:
@@ -276,6 +292,7 @@ class Store:
         with self.lock:
             if tenant in self.drops or len(self.drops) < 4096:
                 self.drops[tenant] += 1
+                self.pending[tenant] = time.time()
             else:
                 self.drop_overflow = True
 
@@ -315,6 +332,7 @@ class Store:
             result,
             incomplete=bool(evicted or clipped or drops or overflow or len(rows) > 5000),
             retention_limited=evicted or clipped,
+            collection_gap=evicted,
             drop_tracking_limited=overflow,
             workload=self.workload,
             truncated=len(rows) > 5000,

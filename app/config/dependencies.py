@@ -44,7 +44,7 @@ from app.services.orchestration import Orchestrator
 from app.services.query_service import QueryService
 from app.services.retrieval import fingerprint
 from app.services.routed_query_service import RoutedQueryService
-from app.vectorstore.client import get_chroma_client, get_or_create_collection
+from app.vectorstore.client import current_collection, get_chroma_client
 
 __all__ = [
     "Settings",
@@ -88,7 +88,7 @@ def get_chroma_repository() -> ChromaRepository:
     """
     settings = get_settings()
     client = get_chroma_client()
-    collection = get_or_create_collection(client, settings.protected_collection)
+    collection = current_collection(client, settings.protected_collection)
     return ChromaRepository(collection, model=settings.EMBEDDING_MODEL_NAME)
 
 
@@ -156,10 +156,12 @@ def get_routed_query_service(repository: ChromaRepository | None = None) -> Rout
     )
 
 
-def get_cached_query_service() -> Orchestrator:
+def get_cached_query_service(request: Request) -> Orchestrator:
     repository = get_chroma_repository()
     cache = get_cache_service()
-    return Orchestrator(get_settings(), repository, cache, lambda: _legacy(repository, cache))
+    return Orchestrator(
+        get_settings(), repository, cache, lambda: _legacy(repository, cache), request.app.state.limits
+    )
 
 
 def _legacy(repository: ChromaRepository, cache: CacheService) -> CachedQueryService:

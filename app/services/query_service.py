@@ -47,6 +47,7 @@ from app.rag.grounding import assess, checked, highlights
 from app.rag.grounding import messages as grounding_messages
 from app.rag.prompt_builder import build_messages
 from app.repositories.chroma_repository import ChromaRepository
+from app.runtime import remaining
 from app.services.embedding_service import embed_single
 from app.services.llm_service import LLMProvider, OllamaProvider
 from app.services.retrieval import retrieve
@@ -156,7 +157,10 @@ class QueryService:
         # ------------------------------------------------------------------
         # Stage 1: Embed the query
         # ------------------------------------------------------------------
-        query_embedding = embed_single(query_text)
+        remaining(60)
+        with timed("embedding_ms"):
+            query_embedding = embed_single(query_text)
+        remaining(60)
         tracker.checkpoint("embed_query")
 
         # ------------------------------------------------------------------

@@ -17,6 +17,7 @@ from app.models.chunk import ChunkResult
 from app.models.exceptions import VectorStoreError
 from app.rag import grounding
 from app.repositories.chroma_repository import ChromaRepository
+from app.runtime import remaining
 
 _STOP = set(
     "what who when which how where the is a an of in and or to at do does for on are from with my me please according file tell about by can be it".split()
@@ -243,7 +244,9 @@ def retrieve(
         lap("bm25")
     rows = [r for r, _ in fuse(rankings, s.RRF_K)]
     lap("fusion")
+    remaining(60)
     rows = rerank(query, rows, s.LOCAL_RERANKER, s.RERANK_MINIMUM, timings)
+    remaining(60)
     lap("rerank")
     if s.SEARCH_FLOOR > 0:
         identifiers = {

@@ -3,7 +3,9 @@
 import io
 import json
 import math
+import os
 import re
+import signal
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
@@ -18,6 +20,7 @@ from PIL import Image
 from app.config.settings import Settings
 from app.models.exceptions import CorruptFileError, EmptyDocumentError, FileTooLargeError
 from app.rag.parsers.ocr import recognize
+from app.runtime import remaining
 
 PDF_MAGIC = b"%PDF-"
 MIN_LINE_LENGTH = 10
@@ -197,17 +200,17 @@ def _native(page: Any, settings: Settings, warnings: list[str], n: int) -> list[
 
 
 def _ocr(image: Image.Image, n: int, s: Settings, warnings: list[str]) -> Page:
-    start=perf_counter()
+    start = perf_counter()
     text, score = recognize(image, s)
-    elapsed=(perf_counter()-start)*1000
+    elapsed = (perf_counter() - start) * 1000
     if not text.strip():
         warnings.append(f"page {n}: unreadable")
-        return Page(n, "ocr", [], score,elapsed)
+        return Page(n, "ocr", [], score, elapsed)
     if score is None or score < 70:
         warnings.append(f"page {n}: uncertain OCR")
     if sum(bool(re.search(r"\d", line)) for line in text.splitlines()) >= 2:
         warnings.append(f"page {n}: possible scanned table, text only")
-    return Page(n, "ocr", [Element("paragraph", text)], score,elapsed)
+    return Page(n, "ocr", [Element("paragraph", text)], score, elapsed)
 
 
 def extract(data: bytes, kind: str, s: Settings) -> Extraction:
@@ -304,6 +307,32 @@ def extract(data: bytes, kind: str, s: Settings) -> Extraction:
     return doc
 
 
+def render(
+    command: list[str], payload: bytes, timeout: float
+) -> subprocess.CompletedProcess[bytes]:
+    posix = os.name == "posix"
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=posix,
+    ) as child:
+        try:
+            output, _ = child.communicate(payload, timeout=timeout)
+            return subprocess.CompletedProcess(command, child.returncode, output)
+        except BaseException:
+            if sys.platform != "win32":
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                child.kill()
+            child.wait()
+            raise
+
+
 def parse_pdf(
     file_bytes: bytes, filename: str, settings: Settings | None = None, kind: str = "pdf"
 ) -> Extraction | str:
@@ -322,13 +351,10 @@ def parse_pdf(
         )
     }
     try:
-        proc = subprocess.run(
+        proc = render(
             [sys.executable, "-m", "app.rag.parsers.pdf_parser", kind, json.dumps(limits)],
-            input=file_bytes,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=config.UPLOAD_TIMEOUT_SECONDS,
-            check=False,
+            file_bytes,
+            remaining(config.UPLOAD_TIMEOUT_SECONDS),
         )
         if proc.returncode == 2:
             raise FileTooLargeError("Extraction budget exceeded")

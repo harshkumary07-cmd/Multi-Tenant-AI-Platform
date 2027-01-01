@@ -153,14 +153,14 @@ def test_evicted_scope_and_incomplete_exports(client, auth_headers):
         db.execute(
             """WITH RECURSIVE seq(i) AS (
             SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<49999)
-            INSERT INTO events(tenant,workload,ts,body) SELECT 'other',?,?,? FROM seq""",
+            INSERT INTO events(tenant,workload,ts,body) SELECT 'other'||i,?,?,? FROM seq""",
             (store.workload, time.time(), event().model_dump_json()),
         )
     store.write("other", event())
     with sqlite3.connect(store.path) as db:
         assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 50000
     other = store.report("other", 24)
-    assert other["truncated"] and other["incomplete"] and not other["retention_limited"]
+    assert other["requests"] == 1 and not other["incomplete"]
     for path in ("/analytics", "/analytics/export"):
         data = client.get(path, headers=auth_headers).json()
         assert data["incomplete"] and data["retention_limited"] and data["requests"] == 0

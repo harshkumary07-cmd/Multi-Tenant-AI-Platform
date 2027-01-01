@@ -16,7 +16,9 @@ from app.config.settings import Settings, TenantInference
 from app.logging.logger import get_logger
 from app.models.query_result import Execution, QueryResult, TokenUsage
 from app.repositories.chroma_repository import ChromaRepository
+from app.runtime import Pool, remaining
 from app.services.cached_query_service import CachedQueryService
+from app.services.ledger import Ledger, micros
 from app.services.llm_service import LocalProvider
 from app.services.managed_provider import InferenceError, ManagedProvider, capability
 from app.services.query_service import QueryService
@@ -27,24 +29,36 @@ logger = get_logger(__name__)
 
 
 class Limits:
-    """Process-lifetime request quota. Never refund uncertain transmissions."""
+    """Durable in the application. Isolated counters for transport fixtures."""
 
-    def __init__(self) -> None:
+    def __init__(self, ledger: Ledger | None = None) -> None:
+        self.ledger = ledger
+        self.generations = Pool()
         self.lock = threading.Lock()
         self.used: dict[str, int] = {}
         self.until: dict[tuple[str, str], float] = {}
 
-    def reserve(self, tenant: str, p: TenantInference) -> None:
+    def reserve(self, tenant: str, p: TenantInference) -> str:
         with self.lock:
             if self.until.get((tenant, p.deployment), 0) > time.monotonic():
                 raise InferenceError("circuit_open")
+            ledger = self.ledger
+        if ledger:
+            return ledger.reserve(tenant, p)
+        with self.lock:
             count = self.used.get(tenant, 0)
             if count >= p.requests:
                 raise InferenceError("quota")
             self.used[tenant] = count + 1
+            return ""
 
     def trip(self, tenant: str, p: TenantInference, seconds: int) -> None:
         with self.lock:
+            if len(self.until) >= 4096:
+                now = time.monotonic()
+                self.until = {k: v for k, v in self.until.items() if v > now}
+                if len(self.until) >= 4096:
+                    return
             self.until[tenant, p.deployment] = time.monotonic() + seconds
 
 
@@ -74,11 +88,13 @@ class Orchestrator:
         local_only: bool = False,
     ) -> QueryResult:
         start = time.monotonic()
+        remaining(60)
         s = self.s
         policy = s.TENANT_INFERENCE.get(user_id)
         if (
             mode is None
             and not local_only
+            and s.APP_ENV != "production"
             and not s.ORCHESTRATION
             and policy is None
             and not s.CLOUD_ENABLED
@@ -190,10 +206,41 @@ class Orchestrator:
             if timeout <= 0:
                 raise InferenceError("deadline")
             provider = ManagedProvider(s, cap, timeout, self.transport)
-            self.limits.reserve(user_id, p)
-            mark(provider=cap.provider, model=cap.model)
-            with timed("generation_ms"):
-                response = provider.generate(messages, structured=preview and cap.json_mode)
+            pool = self.limits.generations
+            leases: list[str] = []
+            ledger = self.limits.ledger
+            if ledger is None and self.transport is None:
+                raise InferenceError("unavailable")
+            try:
+                if ledger and (
+                    not pool.take(leases, "generation", 2)
+                    or not pool.take(leases, "tenant:" + user_id, 1)
+                ):
+                    raise InferenceError("capacity")
+                if sum(
+                    len(m["content"].encode()) for m in messages
+                ) + 256 + s.INFERENCE_OUTPUT > min(4096, cap.context):
+                    raise InferenceError("context")
+                reservation = self.limits.reserve(user_id, p)
+                provider.deadline = remaining(
+                    min(s.LLM_TIMEOUT_SECONDS, p.timeout) - elapsed() / 1000
+                )
+                mark(provider=cap.provider, model=cap.model)
+                with timed("generation_ms"):
+                    response = provider.generate(messages, structured=preview and cap.json_mode)
+                if ledger and cap.local:
+                    ledger.settle(reservation, user_id, p, 0)
+                elif ledger and not provider.estimated:
+                    u = response.token_usage
+                    if u.prompt_tokens <= cap.context and u.completion_tokens <= s.INFERENCE_OUTPUT:
+                        ledger.settle(
+                            reservation,
+                            user_id,
+                            p,
+                            micros(s, p, u.prompt_tokens, u.completion_tokens),
+                        )
+            finally:
+                pool.release(leases)
         except InferenceError as exc:
             attempts = int(provider is not None and provider.sent)
             mark(failure=exc.code, usage="unknown" if attempts else "none")

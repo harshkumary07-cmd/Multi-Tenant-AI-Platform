@@ -76,8 +76,8 @@ def initialise_redis(host: str, port: int) -> redis.Redis:
             port=port,
             db=0,
             decode_responses=True,
-            socket_connect_timeout=5,
-            socket_timeout=5,
+            socket_connect_timeout=1,
+            socket_timeout=1,
             max_connections=20,
         )
         client = redis.Redis(connection_pool=_pool)

@@ -42,8 +42,11 @@ from app.middleware.tenant_context import (
     UploadLengthMiddleware,
     auth_failure,
 )
+from app.runtime import Admission
 from app.services.auth_service import AuthService
 from app.services.embedding_service import initialise_embedding_model
+from app.services.ledger import Ledger
+from app.services.orchestration import Limits
 from app.telemetry import Observe, Store
 from app.vectorstore.client import close_chroma_client, initialise_chroma
 
@@ -93,8 +96,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     auth = AuthService(settings)
     auth.repo.initialize(create=settings.APP_ENV == "development")
     app.state.auth = auth
-    app.state.telemetry=Store(Path(settings.AUTH_DATABASE_PATH).absolute().with_suffix(".events.sqlite3"),
-        settings.TELEMETRY_DAYS,settings.TELEMETRY_WORKLOAD,settings.TELEMETRY_ENABLED)
+    ledger = Ledger(settings)
+    ledger.initialize()
+    app.state.limits = Limits(ledger)
+    app.state.telemetry = Store(
+        Path(settings.AUTH_DATABASE_PATH).absolute().with_suffix(".events.sqlite3"),
+        settings.TELEMETRY_DAYS, settings.TELEMETRY_WORKLOAD, settings.TELEMETRY_ENABLED,
+    )
     summary = get_settings_summary(settings)
     _logger.info(
         "platform starting",
@@ -125,7 +133,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # M5 -- Load embedding model singleton.
     # This triggers a ~80MB model download on first run if not cached.
     # Subsequent startups load from ~/.cache/huggingface/ in ~2-4 seconds.
+    import time
+    started = time.monotonic()
     initialise_embedding_model(settings.EMBEDDING_MODEL_NAME)
+    _logger.info("embedding startup",extra={"latency_ms":round((time.monotonic()-started)*1000,1)})
 
     # M8 -- Initialise Redis connection pool and verify connectivity.
     initialise_redis(settings.REDIS_HOST, settings.REDIS_PORT)
@@ -215,6 +226,7 @@ def create_app() -> FastAPI:
     )
 
     application.add_middleware(Observe)
+    application.add_middleware(Admission)
     application.include_router(workspace.router)
     if (Path(__file__).parent / "frontend/dist/index.html").is_file():
         application.mount(

@@ -17,6 +17,10 @@ Architecture:
 
 from __future__ import annotations
 
+import signal
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import chromadb
@@ -26,6 +30,7 @@ from requests.adapters import HTTPAdapter
 from app.config.settings import Settings
 from app.logging.logger import get_logger
 from app.models.exceptions import VectorStoreError
+from app.runtime import remaining
 from app.vectorstore.tenant import COSINE_DISTANCE
 
 logger = get_logger(__name__)
@@ -34,12 +39,21 @@ logger = get_logger(__name__)
 _client: chromadb.api.ClientAPI | None = None
 
 
+_collection: chromadb.Collection | None = None
+
+
+def current_collection(client: chromadb.api.ClientAPI, name: str) -> chromadb.Collection:
+    if _collection is not None and client is _client and _collection.name == name:
+        return _collection
+    return get_or_create_collection(client, name)
+
+
 class _ChromaAdapter(HTTPAdapter):
     """Chroma 0.5.3 otherwise waits indefinitely on its requests session."""
 
     def send(self, request: Any, **kwargs: Any) -> Any:
         if kwargs.get("timeout") is None:
-            kwargs["timeout"] = (3, 30)
+            kwargs["timeout"] = (remaining(3), remaining(30))
         return super().send(request, **kwargs)
 
 
@@ -120,6 +134,29 @@ def get_or_create_collection(
         ) from exc
 
 
+@contextmanager
+def startup_guard(seconds: int = 20) -> Iterator[None]:
+    """Bound startup-only requests made before the client exposes its session."""
+    if (
+        not hasattr(signal, "SIGALRM")
+        or threading.current_thread() is not threading.main_thread()
+        or signal.getitimer(signal.ITIMER_REAL)[0]
+    ):
+        yield
+        return
+
+    def expired(*_: Any) -> None:
+        raise TimeoutError("Chroma initialization deadline")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.alarm(seconds)
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def initialise_chroma(settings: Settings) -> chromadb.Collection:
     """
     Initialise the ChromaDB client singleton and verify the collection.
@@ -129,7 +166,7 @@ def initialise_chroma(settings: Settings) -> chromadb.Collection:
     Raises:
         VectorStoreError: If connection or collection initialisation fails.
     """
-    global _client
+    global _client, _collection
 
     logger.info(
         "connecting to chromadb",
@@ -141,11 +178,12 @@ def initialise_chroma(settings: Settings) -> chromadb.Collection:
     )
 
     try:
-        _client = chromadb.HttpClient(
-            host=settings.CHROMA_HOST,
-            port=settings.CHROMA_PORT,
-            settings=chromadb.config.Settings(anonymized_telemetry=False),
-        )
+        with startup_guard():
+            _client = chromadb.HttpClient(
+                host=settings.CHROMA_HOST,
+                port=settings.CHROMA_PORT,
+                settings=chromadb.config.Settings(anonymized_telemetry=False),
+            )
     except Exception as exc:
         raise VectorStoreError(
             f"Failed to create ChromaDB HttpClient "
@@ -160,7 +198,8 @@ def initialise_chroma(settings: Settings) -> chromadb.Collection:
             session.get_adapter(scheme).close()
             session.mount(scheme, _ChromaAdapter())
         check_chroma_health(_client)
-        return get_or_create_collection(_client, settings.CHROMA_COLLECTION_NAME)
+        _collection = get_or_create_collection(_client, settings.CHROMA_COLLECTION_NAME)
+        return _collection
     except Exception:
         close_chroma_client()
         raise
@@ -173,13 +212,14 @@ def close_chroma_client() -> None:
     Called from main.py lifespan shutdown hook.
     Safe to call if the client was never initialised (no-op).
     """
-    global _client
+    global _client, _collection
     if _client is not None:
         try:
             _client._server._session.close()
         except Exception:
             logger.warning("Chroma HTTP session cleanup failed")
         _client = None
+        _collection = None
         logger.info(
             "chromadb client closed",
             extra={"event": "CHROMA_DISCONNECTED"},
