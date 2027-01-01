@@ -1,0 +1,524 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  font:
+    15px/1.55 "Segoe UI",
+    system-ui,
+    sans-serif;
+  color: #eff5ff;
+  background: #0b101d;
+  color-scheme: dark;
+  --line: #27334a;
+  --soft: #a8b6cf;
+  --accent: #67e3d0;
+  --panel: #131d30;
+}
+body,
+h1,
+p,
+blockquote,
+dl,
+dd {
+  margin: 0;
+}
+body {
+  overflow-wrap: anywhere;
+}
+p,
+span,
+dt,
+code {
+  color: var(--soft);
+}
+h1 {
+  font-size: clamp(1.7rem, 3vw, 2.55rem);
+  letter-spacing: -0.04em;
+  line-height: 1.2;
+  margin: 12px 0;
+}
+small {
+  color: var(--accent);
+  font-size: 11px;
+  letter-spacing: 0.17em;
+  font-weight: 700;
+}
+svg {
+  width: 19px;
+  height: 19px;
+  flex: none;
+  vertical-align: middle;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  min-width: 0;
+}
+.row > button {
+  flex-shrink: 0;
+}
+button,
+summary {
+  cursor: pointer;
+}
+button,
+span,
+.row,
+header,
+.brand,
+.status,
+.record {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+button {
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--soft);
+  padding: 10px 14px;
+  justify-content: center;
+  min-height: 44px;
+}
+button:where(:hover:enabled),
+summary:hover {
+  background: #1c2940;
+  color: white;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button.primary {
+  background: var(--accent);
+  color: #062828;
+  font-weight: 700;
+}
+button.primary:hover:enabled {
+  background: #9df5e8;
+  color: #071822;
+}
+input,
+textarea {
+  width: 100%;
+  padding: 12px 15px;
+  display: block;
+}
+input:not([hidden]) {
+  background: #0c1425;
+  border-color: #33405a;
+}
+[hidden] {
+  display: none !important;
+}
+:focus-visible {
+  outline: 2px solid #94afff;
+  outline-offset: 3px;
+}
+[role="alert"] {
+  color: #ffacaa;
+  margin: 14px 0;
+}
+.brand {
+  font-size: 24px;
+  letter-spacing: -0.04em;
+}
+.brand svg,
+.symbol svg,
+.login form > svg {
+  width: 32px;
+  height: 32px;
+  color: var(--accent);
+}
+.login {
+  display: grid;
+  grid-template-columns: 52% 1fr;
+  align-items: center;
+  min-height: 100dvh;
+}
+.login section {
+  position: relative;
+  align-self: stretch;
+  padding: 8vh 6vw;
+  background: linear-gradient(150deg, #182945, #0d192b);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 18vh;
+}
+.login h1 {
+  font-size: clamp(28px, 3.3vw, 54px);
+}
+.terrain {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 44%;
+  stroke: #5bd5cd;
+  stroke-opacity: 0.54;
+  fill: none;
+  stroke-width: 1;
+}
+.login form {
+  width: min(80%, 380px);
+  margin: auto;
+  padding: 36px 0;
+}
+.login form h1 {
+  font-size: 32px;
+}
+.login label {
+  display: block;
+  margin-top: 22px;
+  font-weight: 550;
+  font-size: 14px;
+}
+label input {
+  margin-top: 7px;
+}
+.login button {
+  margin: 28px 0 20px;
+  width: 100%;
+  height: 48px;
+}
+.login form p:last-child {
+  text-align: center;
+  font-size: 13px;
+}
+.shell {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  min-height: 100dvh;
+}
+aside {
+  display: flex;
+  flex-direction: column;
+  background: #101829;
+  border-right: 1px solid var(--line);
+  padding: 25px 16px;
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+}
+aside .brand {
+  margin: 0 14px 48px;
+}
+nav button,
+footer button {
+  width: 100%;
+  justify-content: start;
+  margin: 6px 0;
+  gap: 14px;
+}
+nav button[aria-current="page"],
+[aria-pressed="true"] {
+  background: #163439;
+  color: var(--accent);
+}
+footer {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  padding: 20px 12px 0;
+}
+footer p {
+  text-transform: capitalize;
+  font-size: 13px;
+}
+footer button {
+  padding-left: 0;
+}
+header {
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+  padding: 0 4%;
+  height: 72px;
+}
+header span,
+.status,
+.link {
+  color: var(--accent);
+  font-size: 14px;
+}
+.page {
+  width: min(90%, 830px);
+  margin: 0 auto;
+  padding: 52px 0;
+}
+.chat {
+  max-width: 760px;
+}
+.empty {
+  padding-top: clamp(42px, 16vh, 200px);
+}
+.hero,
+.note {
+  text-align: center;
+}
+.symbol {
+  background: #142e36;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 22px;
+  width: 62px;
+  height: 62px;
+  border-radius: 20px;
+}
+.hero p {
+  margin: 0 0 32px;
+  font-size: 16px;
+}
+.composer,
+dl,
+.source {
+  background: var(--panel);
+  border: 1px solid #32415c;
+  border-radius: 18px;
+  padding: 14px;
+}
+.composer:focus-within {
+  border-color: var(--accent);
+}
+textarea {
+  resize: vertical;
+  padding: 9px;
+  font-size: 17px;
+}
+textarea:focus {
+  outline: 0;
+}
+::placeholder {
+  color: #97a7c2;
+}
+.send {
+  min-width: 44px;
+  margin-left: auto;
+  padding: 10px;
+}
+.note {
+  font-size: 13px;
+  margin: 14px 0;
+}
+.link {
+  margin: 24px auto;
+}
+article {
+  padding: 28px 0;
+  border-top: 1px solid var(--line);
+}
+.question {
+  background: #243351;
+  border-radius: 16px 16px 3px 16px;
+  padding: 12px 18px;
+  margin: 0 0 22px auto;
+  width: fit-content;
+  max-width: 86%;
+}
+.answer,
+blockquote,
+.question {
+  white-space: pre-wrap;
+}
+.answer {
+  margin: 12px 0;
+  font-size: 17px;
+}
+details {
+  min-width: 0;
+  color: var(--soft);
+  font-size: 14px;
+  margin-top: 14px;
+}
+summary {
+  min-height: 44px;
+  padding: 10px 8px;
+  border-radius: 8px;
+}
+.source {
+  border-radius: 12px;
+  padding: 10px;
+}
+.source summary,
+.record summary {
+  color: #e3eeff;
+  font-weight: 550;
+  font-size: 15px;
+}
+.source small {
+  display: block;
+  margin: 12px 0 4px;
+}
+blockquote {
+  border-left: 2px solid var(--accent);
+  padding-left: 12px;
+  margin-bottom: 12px;
+  color: #edf3ff;
+}
+.drop {
+  width: 100%;
+  margin: 26px 0 16px;
+  flex-direction: column;
+  border: 1px dashed #537991;
+  background: #111f31;
+  padding: 32px 10px;
+  color: white;
+  font-size: 16px;
+}
+.drop svg {
+  color: var(--accent);
+  width: 30px;
+  height: 30px;
+}
+.drop span {
+  font-size: 13px;
+}
+.page > .row {
+  margin: 24px 0 14px;
+}
+.record {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+}
+.record details {
+  flex: 1;
+  margin: 0;
+}
+.record button:hover:enabled {
+  color: #ff9999;
+}
+.pager {
+  justify-content: end;
+}
+h2 {
+  font-size: 16px;
+  color: var(--accent);
+  margin: 22px 0 8px;
+}
+code {
+  overflow-wrap: anywhere;
+}
+dd,
+.record details {
+  min-width: 0;
+}
+dd details {
+  margin: 0;
+}
+dd summary {
+  color: #e3eeff;
+}
+.record button {
+  min-width: 44px;
+}
+dl {
+  margin-top: 0;
+  padding: 8px 24px;
+}
+dl div {
+  display: grid;
+  grid-template-columns: 32% 1fr;
+  padding: 10px 0;
+  align-items: center;
+  gap: 8px;
+}
+dl div + div {
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 960px) {
+  .shell {
+    display: block;
+  }
+  aside {
+    height: auto;
+    position: static;
+    padding: 10px 4%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    border: 0;
+  }
+  aside .brand,
+  footer,
+  nav button,
+  footer button {
+    margin: 0;
+    padding: 0;
+  }
+  footer {
+    border: 0;
+    order: 1;
+  }
+  footer b,
+  footer p {
+    display: none;
+  }
+  nav {
+    display: flex;
+    order: 2;
+    width: 100%;
+    margin-top: 10px;
+  }
+  nav button {
+    justify-content: center;
+    gap: 6px;
+  }
+  header {
+    height: 50px;
+  }
+  .empty {
+    padding-top: 9vh;
+  }
+  .login {
+    display: block;
+  }
+  .login section {
+    padding: 28px 8%;
+    height: 150px;
+  }
+  .login section div {
+    display: none;
+  }
+  .terrain {
+    height: 72%;
+  }
+}
+@media (max-width: 540px) {
+  nav button {
+    font-size: 12px;
+    flex-direction: column;
+    padding: 8px 0;
+  }
+  .page {
+    padding: 30px 0;
+  }
+  .hero p {
+    font-size: 14px;
+    margin-bottom: 20px;
+  }
+  .composer {
+    padding: 9px;
+  }
+  .composer button {
+    font-size: 13px;
+    padding: 7px;
+    gap: 5px;
+  }
+  .row {
+    gap: 4px;
+  }
+  dl div {
+    display: block;
+  }
+  .note {
+    font-size: 12px;
+  }
+  .login form {
+    width: 86%;
+  }
+}

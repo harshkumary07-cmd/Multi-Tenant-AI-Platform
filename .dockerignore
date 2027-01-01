@@ -33,6 +33,7 @@ htmlcov
 
 # Test fixtures (binary files, not needed at runtime)
 tests/fixtures
+frontend/
 
 # Module ZIPs (large, not needed at runtime)
 *.zip

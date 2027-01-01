@@ -17,6 +17,9 @@ __pycache__/
 *.egg
 *.egg-info/
 dist/
+frontend/node_modules/
+frontend/test-results/
+frontend/playwright-report/
 build/
 .Python
 pip-log.txt
