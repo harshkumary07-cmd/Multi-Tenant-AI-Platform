@@ -5,8 +5,7 @@ Base URL: `http://localhost:8000`
 Send `Authorization: Bearer <access_token>` for every protected request. Never send
 `X-User-Id` or `X-Tenant-Id`. Requests with these headers and a valid bearer are denied.
 Identity or role parameters cannot select a workspace. A legacy body/form `user_id` is ignored.
-Explicit tenant or role fields on query and upload are rejected. Only health, login and enabled
-registration are public application routes. API documentation is development-only.
+Explicit tenant or role fields on query and upload are rejected. Liveness, readiness, login, enabled registration and allowlisted workspace assets are public. API documentation is development-only.
 
 ## Error Response Envelope
 
@@ -21,7 +20,7 @@ Authentication and domain failures use this envelope. FastAPI request validation
 ## Endpoints
 
 ### GET /health
-No authentication. Used by Docker HEALTHCHECK and load balancers.
+Public process liveness. Docker checks /ready for dependency readiness.
 
 **Response 200:**
 ```json
@@ -66,7 +65,7 @@ after expiry. Other sessions remain independent.
 | 503 | Identity or throttle storage unavailable, or password worker capacity reached |
 
 All roles can query. Upload requires editor or owner. Logs require owner.
-There is no public delete endpoint. Upload and logs retain the response key `user_id`
+Deletion requires an owner session. Upload and logs retain the response key `user_id`
 for the generated tenant ID. Treat document IDs as opaque strings.
 
 ---
@@ -197,7 +196,7 @@ with a null answer and reason. Authentication and authorization failures remain
 {
   "answer": null,
   "sources": [],
-  "no_result_reason": "No chunks met the confidence threshold of 0.35. Examined 5 candidate chunks.",
+  "no_result_reason": "No chunks met the confidence threshold of 0.25. Examined 5 candidate chunks.",
   "cache_hit": false,
   ...
 }
@@ -213,19 +212,30 @@ with a null answer and reason. Authentication and authorization failures remain
 
 ---
 
-### GET /logs
-Retrieve operational metrics.
+### GET /auth/me and GET /documents
 
-**Response 200:**
-```json
-{
-  "user_id": "tnt_<generated>",
-  "note": "Phase 1: metrics persistence not yet implemented.",
-  "request_metrics": {"total_requests": 0, "avg_latency_ms": 0, "p95_latency_ms": 0},
-  "cache_statistics": {"hit_rate_pct": 0.0, "cache_hits": 0, "cache_misses": 0},
-  "route_decisions": {"direct_count": 0, "retrieve_count": 0},
-  "documents": {"total_uploaded": 0, "total_chunks_stored": 0},
-  "recent_events": [],
-  "error_summary": {}
-}
-```
+Authenticated identity and scoped document listings are available to all
+three active roles. The workspace never accepts a caller-selected tenant.
+
+### DELETE /documents
+
+The owner supplies the query parameter `document_id` in the form `doc_`
+followed by 32 lowercase hexadecimal characters. The operation uses the
+authenticated tenant. A successful response has status 204.
+
+### GET /ready
+
+Public dependency status. Ready and degraded return 200. Unavailable returns
+503. No credentials or database exception details are returned.
+
+### GET /logs and analytics
+
+Owners can view the retained 24-hour operational summary in `/logs`.
+It includes request counts and latency, cache statistics, route decisions,
+documents and errors. An empty sample does not imply zero latency.
+
+Use `/analytics`, `/analytics/export` and `/analytics/metrics` for the
+owner's selected window (hours 1, 24, 168 or 720). Incomplete samples,
+retention and drops matter. `/analytics/evaluations` reads compatible
+operator-published offline summaries. These are separate from live traffic.
+See [analytics](../analytics.md) for definitions.

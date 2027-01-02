@@ -1,5 +1,7 @@
 # Architecture Overview
 
+The [current Atlas diagrams](atlas.md) describe the managed runtime. This earlier service graph also covers the compatibility path.
+
 ## Service Graph
 
 ```
@@ -72,7 +74,7 @@ management or workspace switching is available.
 |---|---|
 | Query (both routes, including cache hits), logout | Viewer, editor or owner |
 | Ingest and invalidate this tenant's answers | Editor or owner |
-| Read placeholder metrics, internal document deletion | Owner |
+| Read analytics and logs, delete documents | Owner |
 
 `get_current_user_id` supplies the verified **tenant** to existing storage services. The
 request logger binds the authenticated account separately. All tenant readers share the

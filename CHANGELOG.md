@@ -5,6 +5,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## Unreleased ? Atlas beta proposal
+
+- Improve exact price and voltage question handling and invalidate old retrieval fingerprints.
+- Increase the bounded telemetry writer wait and exercise short stalls and counted drops.
+- Add the synthetic field study, review worksheet, demo and deployment guidance.
+- Preserve the historical evaluation archive and current inference defaults.
+- See the [release assessment](docs/release.md) for results and public deployment blockers.
+
 ## [0.10.0] -- Module 10: Deployment Hardening
 
 ### Added
