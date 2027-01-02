@@ -17,7 +17,14 @@ from app.telemetry import distribution
 from scripts.measure_analytics import SETUP, inside, snapshot
 
 PROJECT = os.environ.get("ATLAS_TEST_PROJECT", "atlas09load")
-if PROJECT not in {"atlas09load", "atlas09final", "atlas09dns", "atlas09secure"}:
+if PROJECT not in {
+    "atlas09load",
+    "atlas09final",
+    "atlas09dns",
+    "atlas09secure",
+    "atlas10audit",
+    "atlas10release",
+}:
     raise ValueError("Dedicated synthetic projects only")
 APP = PROJECT + "-app-1"
 URL = "http://127.0.0.1:18473"
