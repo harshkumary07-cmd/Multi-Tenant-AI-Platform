@@ -168,6 +168,16 @@ def assess(tenant: str, question: str, rows: list[ChunkResult]) -> Decision:
     previous: list[str] = []
     shared = re.fullmatch(r".+?\s+of\s+(.+?)\??", parts[-1], re.I)
     for part in parts:
+        # Normalize only complete question forms. Keep entity boundaries and qualifiers.
+        part = re.sub(
+            r"^\s*how much (does|do) (.+?) costs?\??\s*$", r"\2 price", part, flags=re.I
+        )
+        part = re.sub(
+            r"^\s*how many volts (does|do) (.+?) (?:use|require)\??\s*$",
+            r"\2 voltage",
+            part,
+            flags=re.I,
+        )
         tokens = words(part)
         if not tokens:
             return Decision("ambiguous", [], [])

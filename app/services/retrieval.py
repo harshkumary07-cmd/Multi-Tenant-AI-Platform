@@ -56,7 +56,7 @@ def fingerprint(s: Settings) -> str:
     payload = json.dumps([getattr(s, k) for k in keys])
     return hashlib.sha256(
         (
-            "retrieval-v2:router-v1:context-2000:ground-v1:schema2:verify2:seed37:temp0:ctx2048:out256:"
+            "retrieval-v2:router-v1:context-2000:ground-v2:schema2:verify2:seed37:temp0:ctx2048:out256:"
             + grounding.INSTRUCTIONS
             + _REVISION
             + payload
