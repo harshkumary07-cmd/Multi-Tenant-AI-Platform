@@ -220,7 +220,9 @@ class Store:
         if not self.enabled:
             return
         start = time.perf_counter()
-        if not self.writer.acquire(timeout=0.05):
+        # Allow a short WAL checkpoint to finish. Keep the wait bounded because
+        # the worker retains its admission lease until this flush returns.
+        if not self.writer.acquire(timeout=0.2):
             self.drop(tenant)
             return
         try:
